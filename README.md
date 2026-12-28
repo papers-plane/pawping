@@ -1,9 +1,14 @@
-# PawPing Probe 0.1
+# PawPing Probe 0.2
 
 面向 Windows 10/11 x64 的本地状态探测 Demo。使用系统内置 .NET Framework 4.x、UI Automation、WinForms，无需另装 SDK 或管理员权限。不是正式桌宠，不控制 AI 软件。
 
+## 0.2 改动
+- 使用 PerMonitorV2 清单和 WM_DPICHANGED 重排。支持拖动调整大小、窄窗口换行。实际检查过 200% 的普通与窄窗口，100%–250% 为控件边界模拟，跨物理显示器拖动待验证。
+- Cherry Studio 可读取唯一选中列表项时，使用临时 UIA 标识；变化时清空旧计时。不是后台会话跟踪，控件重建也可能重置。
+- 结束时人在其他应用中、之后键鼠空闲达 90 秒，模拟补提醒一次。目标窗口回到前台且有近期操作视为已查看；新一轮、信号断开等会清除待提醒。无真实推送。
+
 ## 试用
-1. 从私有 Releases 下载未签名的 `PawPing.exe`。SHA-256: `256e2dc2298f627a10dde36f248c9326eb463a7a82c5b2b2dcc9542fc8fbae33`。双击打开，允许几秒加载。最小化到托盘，双击托盘图标恢复，关闭退出。
+1. 构建或取得未签名的 `PawPing-0.2.exe`。SHA-256: `a2d9035212b1d2b850fcbe8df62cbe6a2362ab9ac5657e84f375d5280a17ebec`。双击打开，允许几秒加载。最小化到托盘，双击托盘图标恢复，关闭退出。
 2. 点击“测试本机提醒”。通知是否出现取决于 Windows 通知设置和勿扰模式。测试短任务时取消勾选 30 秒过滤。
 3. 在 ChatGPT 或 Cherry Studio 开始工作后切回探测器。观察工作中 → 确认结束中 → 已回到空闲。结束需要连续空闲至少 4 秒，计时从第一次识别忙碌起算。目标窗口在前台且键鼠近期有动作时不弹提醒。
 4. 键鼠空闲满 90 秒时，符合条件的提醒还会在事件栏写入 [模拟手机推送]。不联网、不发手机、不配置自启动。日志只存在内存，最多 100 条，退出即清除。只匹配按钮标签，不采集聊天正文、截图、键入内容或窗口标题。
@@ -17,8 +22,8 @@
 在仓库根目录以 PowerShell 运行：
 ```powershell
 .\build.cmd
-.\bin\PawPing.exe --test | Out-Host
-.\bin\PawPing.exe --probe | Out-Host
+.\bin\PawPing-0.2.exe --test | Out-Host
+.\bin\PawPing-0.2.exe --probe | Out-Host
 .\smoke.ps1
 ```
-`--test` 为 12 个逻辑检查，`--probe` 在本机连续采样四轮。smoke 脚本只操作本次启动的 Probe，验证按钮触发日志和程序退出，不验证系统实际展示了通知。使用系统 .NET Framework 编译器；不同构建的散列可能不同。
+`--test` 为 17 项检查（包括 14 组布局组合），`--probe` 在本机连续采样四轮。smoke 脚本只操作本次启动的 Probe，验证按钮触发日志和程序退出，不验证系统实际展示了通知。使用系统 .NET Framework 编译器；不同构建的散列可能不同。

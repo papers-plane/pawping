@@ -5,9 +5,10 @@ using System.Threading;
 using System.Windows.Forms;
 
 namespace PawPing {
-    class Probe : Form {
+    partial class Probe : Form {
         static readonly string[] Apps = { "ChatGPT", "Cherry Studio" };
         readonly Round[] rounds = {new Round(),new Round()};
+        readonly Pending[] pending = {new Pending(),new Pending()};
         readonly Label[] rows = new Label[2];
         readonly Label presence = new Label();
         readonly ListBox events = new ListBox();
@@ -19,31 +20,15 @@ namespace PawPing {
         int revision;
         bool paused;
         public Probe() {
-            Text = "PawPing  ·  功能验证版 0.1";
-            Font = new Font("Microsoft YaHei UI",10);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(660,465); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen;
-            Add(new Label{Text="AI 工作状态    /    当前窗口 · 只读检测",Font=new Font(Font,FontStyle.Bold)},20,16,610,28);
-            for(int i=0;i<2;i++) {
-                Add(new Label{Text=Apps[i]},20,55+i*35,135,29);
-                rows[i]=new Label{Text="等待首次采样…",AutoEllipsis=true}; Add(rows[i],155,55+i*35,485,29);
-            }
-            Add(presence,20,126,620,30);
-            var pause = new Button{Text="暂停监控"}; Add(pause,20,162,110,36);
+            Setup();
             pause.Click += delegate {
                 paused = !paused; Interlocked.Increment(ref revision);
                 pause.Text=paused?"继续监控":"暂停监控";
-                for(int i=0;i<2;i++){rounds[i]=new Round();rows[i].Text=paused?"已暂停":"重新采样中";}
+                for(int i=0;i<2;i++){rounds[i]=new Round();pending[i]=new Pending();rows[i].Text=paused?"已暂停":"重新采样中";}
                 Log(paused?"监控已暂停":"重新监控，不补发旧通知");
             };
-            var test = new Button{Text="测试本机提醒"}; Add(test,140,162,134,36);
             pause.Name="PauseButton"; test.Name="TestButton";
             test.Click += delegate { Alert("测试", "本机通知测试，不是真实任务"); };
-            muteShort.Text="忽略不足 30 秒的结束提醒"; muteShort.Checked=true; Add(muteShort,295,163,330,34);
-            events.HorizontalScrollbar=true; Add(events,20,214,620,162);
-            Add(footer,20,384,620,28);
-            Add(new Label{Text="仅本机 · 手机推送为模拟记录。切换会话、停止或报错也可能恢复空闲。",ForeColor=Color.DimGray},20,421,635,32);
             tray.Icon=SystemIcons.Information; tray.Text="PawPing · 双击打开"; tray.Visible=true;
             var menu = new ContextMenuStrip(); menu.Items.Add("打开",null,delegate {Restore();});
             menu.Items.Add("退出",null,delegate {Close();}); tray.ContextMenuStrip=menu;
@@ -57,7 +42,6 @@ namespace PawPing {
             };
         }
         void Restore(){Show();WindowState=FormWindowState.Normal;Activate();}
-        void Add(Control c,int x,int y,int w,int h){c.SetBounds(x,y,w,h);Controls.Add(c);}
         void Log(string msg){events.Items.Insert(0,DateTime.Now.ToString("HH:mm:ss")+"    "+msg);if(events.Items.Count>100)events.Items.RemoveAt(100);}
         void Alert(string app,string message){tray.ShowBalloonTip(4000,"PawPing · "+app,message,ToolTipIcon.Info);Log(app+" · 已请求本机提醒："+message);}
         void Loop(int index) {
@@ -74,17 +58,22 @@ namespace PawPing {
         static readonly string[] Names={"未检测到","未知","空闲","工作中","疑似待授权","确认结束中","已回到空闲"};
         void Apply(int i,Reading r,long at){
             var t=rounds[i]; var before=t.State; t.Update(r,at);
+            if(t.Switched) Log(Apps[i]+" · 选中项变化，重置计时");
             string name=Names[(int)t.State]; string app=Apps[i];
             string duration=TimeSpan.FromMilliseconds(t.Elapsed).ToString(@"hh\:mm\:ss");
             rows[i].Text=name+"   ·   "+duration+"   ·   "+r.Hint+"   ("+DateTime.Now.ToString("HH:mm:ss")+")";
             rows[i].ForeColor=t.State==Signal.Busy?Color.SeaGreen:t.State==Signal.Waiting?Color.DarkOrange:Color.FromArgb(50,70,89);
             if (before!=t.State && !(before==Signal.Ended && t.State==Signal.Idle)) Log(app+" · "+name+" · "+r.Hint+" · "+duration);
             var away=Sensor.AwaySeconds(); presence.Text="键鼠空闲 "+away+" 秒    ·    "+(away>=90?"可能已离开":"近期有操作");
-            footer.Text="采样约每 2 秒一次 · 当前窗口计时，不代表任务成功 · "+DateTime.Now.ToString("HH:mm:ss");
-            if(!t.WaitingNotice && !(t.Notify && (!muteShort.Checked || t.Elapsed>=30000))) return;
+            footer.Text="当前窗口   ·   约 2 秒采样   ·   缩放 "+Math.Round(dpi*100.0/96)+"%";
+            bool eligible=t.Notify && (!muteShort.Checked || t.Elapsed>=30000);
+            bool active=Sensor.GetForegroundWindow()==r.Window;
+            bool reset=t.Discontinuous || (t.State!=Signal.Idle && t.State!=Signal.Ended);
+            bool send=pending[i].Check(eligible,reset,active,away>=90);
+            if(!send && !t.WaitingNotice && !eligible)return;
             string text=t.WaitingNotice?"可能正在等待授权，请查看":"已恢复空闲，请查看结果 · "+duration;
-            if(away>=90) Log("[模拟手机推送] "+app+" · "+text);
-            if(away>=90 || Sensor.GetForegroundWindow()!=r.Window) Alert(app,text);
+            if(send || (t.WaitingNotice && away>=90)) Log("[模拟手机推送] "+app+" · "+text);
+            if((eligible || t.WaitingNotice) && (away>=90 || !active)) Alert(app,text);
         }
         [STAThread] static int Main(string[] args){
             if(args.Length==1 && args[0]=="--test") return Tests.Run();
@@ -110,6 +99,12 @@ namespace PawPing {
             var wait=new Reading(Signal.Waiting,"",(IntPtr)1);t.Update(wait,41000);Check(t.WaitingNotice,"approval");t.Update(wait,42000);Check(!t.WaitingNotice,"approval dedupe");
             t.Update(idle,44000);t.Update(idle,49000);Check(!t.Notify,"approval disappeared");
             Check(Sensor.Identify("暂停",true)==Signal.Busy && Sensor.Identify("暂停",false)==Signal.Unknown,"app labels");
+            t=new Round();busy.Selection="a";idle.Selection="b";t.Update(busy,0);t.Update(idle,2000);
+            Check(t.Switched && t.State==Signal.Idle && !t.Notify,"selection changed");
+            var p=new Pending();Check(!p.Check(true,false,false,false) && p.Check(false,false,false,true) && !p.Check(false,false,false,true),"late departure once");
+            p.Check(true,false,false,false);p.Check(false,false,true,false);Check(!p.Check(false,false,false,true),"foreground clears pending");
+            p.Check(true,false,false,false);p.Check(false,true,false,false);Check(!p.Check(false,false,false,true),"unknown clears pending");
+            Check(Probe.LayoutTests()==14,"14 layout cases");
             Console.WriteLine(count+" passed");return 0;
         }catch(Exception e){Console.WriteLine("FAIL "+e.Message);return 1;}}
     }

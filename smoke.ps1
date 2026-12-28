@@ -1,7 +1,7 @@
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type 'using System;using System.Runtime.InteropServices; public class LocalTest { [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l); }'
-$p=Start-Process (Join-Path $PSScriptRoot 'bin\PawPing.exe') -PassThru
+$p=Start-Process (Join-Path $PSScriptRoot 'bin\PawPing-0.2.exe') -PassThru
 try {
   Start-Sleep 5
   $p.Refresh()

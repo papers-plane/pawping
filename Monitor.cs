@@ -10,6 +10,7 @@ namespace PawPing {
         public Signal State;
         public string Hint;
         public IntPtr Window;
+        public string Selection;
         public Reading(Signal state, string hint, IntPtr window) {
             State = state; Hint = hint; Window = window;
         }
@@ -23,10 +24,16 @@ namespace PawPing {
         long start = -1, quiet = -1, last = -1;
         IntPtr window;
         bool asked;
+        string selection;
+        public bool Switched, Discontinuous;
+
 
         public void Update(Reading r, long now) {
             Notify = WaitingNotice = false;
-            if (window != r.Window || now - last > 12000 || r.State == Signal.Offline || r.State == Signal.Unknown) {
+            Switched = window==r.Window && selection!=r.Selection && last>=0 && State!=Signal.Unknown && r.State!=Signal.Unknown;
+            selection=r.Selection;
+            Discontinuous = Switched || window != r.Window || now - last > 12000 || r.State == Signal.Offline || r.State == Signal.Unknown;
+            if (Discontinuous) {
                 start = quiet = -1; Elapsed = 0; asked = false;
             }
             last = now; window = r.Window;
@@ -49,6 +56,16 @@ namespace PawPing {
         }
     }
 
+    // One unacknowledged return per app, discarded on any ambiguous observation.
+    class Pending {
+        bool pending;
+        public bool Check(bool eligible, bool invalid, bool active, bool away){
+            if(invalid || (active && !away)){pending=false; return false;}
+            pending |= eligible;
+            if(!pending || !away)return false;
+            pending=false; return true;
+        }
+    }
     static class Sensor {
         [StructLayout(LayoutKind.Sequential)] struct Input { public uint size, tick; }
         [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref Input input);
@@ -71,6 +88,18 @@ namespace PawPing {
             }
         }
         public static Reading Read(string app) {
+            var result = Sample(app);
+            if(app!="Cherry Studio" || result.State==Signal.Offline || result.State==Signal.Unknown) return result;
+            try {
+                // A change invalidates timing; a runtime id is NOT a persistent conversation id.
+                var selected = AutomationElement.FromHandle(result.Window).FindAll(TreeScope.Descendants,
+                    new AndCondition(new PropertyCondition(SelectionItemPattern.IsSelectedProperty,true),
+                                     new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem)));
+                if(selected.Count==1) result.Selection=string.Join(":",selected[0].GetRuntimeId());
+            } catch (Exception) { return new Reading(Signal.Unknown,"选中项暂不可用",result.Window); }
+            return result;
+        }
+        static Reading Sample(string app) {
             IntPtr h = IntPtr.Zero;
             try {
                 int count = 0;
