@@ -18,14 +18,29 @@ final class Alerts {
         c.setVibrationPattern(new long[]{0,220,100,220});c.enableVibration(true);
         nm.createNotificationChannel(c);return nm.getNotificationChannel(ID);
     }
-    static String describe(Context ctx){
+    // PP2 sends only coarse limits, never the ringtone, volume or other notification content.
+    static int flags(Context ctx){
         NotificationManager nm=ctx.getSystemService(NotificationManager.class);
-        if(!nm.areNotificationsEnabled())return "系统未允许 PawPing 通知";
         NotificationChannel c=channel(nm);
         AudioManager audio=ctx.getSystemService(AudioManager.class);
-        return "提醒通道："+(c.getImportance()==0?"关闭":c.getImportance()>=4?"高优先级":"非高优先级")+" · 声音"+(c.getSound()==null?"关":"开")+" · 振动"+(c.shouldVibrate()?"开":"关")
-            +(audio.getRingerMode()!=AudioManager.RINGER_MODE_NORMAL||audio.getStreamVolume(AudioManager.STREAM_NOTIFICATION)==0?"\n手机静音、振动模式或通知音量为零":"")
-            +(nm.getCurrentInterruptionFilter()>1?"\n系统勿扰模式已开启":"");
+        int flags=(!nm.areNotificationsEnabled()||c.getImportance()==0)?1:0;
+        if(nm.getCurrentInterruptionFilter()>1)flags|=2;
+        if(c.getImportance()<3 || c.getSound()==null || !c.shouldVibrate() ||
+            audio.getRingerMode()!=AudioManager.RINGER_MODE_NORMAL || audio.getStreamVolume(AudioManager.STREAM_NOTIFICATION)==0)flags|=4;
+        return flags;
+    }
+    static String describe(Context ctx){
+        NotificationManager nm=ctx.getSystemService(NotificationManager.class);
+        NotificationChannel c=channel(nm);
+        AudioManager audio=ctx.getSystemService(AudioManager.class);
+        boolean defaultSilent=false;
+        if(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION).equals(c.getSound())){
+            try { defaultSilent=RingtoneManager.getActualDefaultRingtoneUri(ctx,RingtoneManager.TYPE_NOTIFICATION)==null; }
+            catch(SecurityException ignored) { /* Some devices restrict ringtone lookup. */ }
+        }
+        return ReminderStatus.describe(nm.areNotificationsEnabled(),c.getImportance(),c.getSound()!=null,
+            c.shouldVibrate(),audio.getRingerMode(),audio.getStreamVolume(AudioManager.STREAM_NOTIFICATION),
+            nm.getCurrentInterruptionFilter(),defaultSilent);
     }
     static boolean post(Context ctx,String app,String text){
         NotificationManager nm=ctx.getSystemService(NotificationManager.class);

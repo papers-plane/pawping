@@ -6,13 +6,17 @@ using System.Windows.Automation;
 namespace PawPing {
     enum Signal { Offline, Unknown, Idle, Busy, Waiting, Ending, Ended, Recovering }
 
+    enum Prompt { None, Approval, Question }
     class Reading {
         public Signal State;
+        public readonly Prompt Request;
         public string Hint;
         public IntPtr Window;
+        public uint ProcessId;
         public string Selection;
-        public Reading(Signal state, string hint, IntPtr window) {
+        public Reading(Signal state, string hint, IntPtr window, Prompt request=Prompt.Approval) {
             State = state; Hint = hint; Window = window;
+            Request = state==Signal.Waiting ? request : Prompt.None;
         }
     }
 
@@ -23,7 +27,34 @@ namespace PawPing {
         public bool WaitingNotice;
         long start = -1, quiet = -1, last = -1;
         IntPtr window;
-        bool asked;
+        uint processId;
+        public Prompt Request {get;private set;}
+        Delivery queued,repeat;
+        string lastSkip;
+        int idleSamples;
+        long confirmSince,confirmedAt=-1;
+        public bool NeedsPhone(bool eligible){return eligible && State==Signal.Waiting && (queued==null || queued.SafeToRetry);}
+        public bool NeedsRepeat(bool eligible,ReminderSettings rules,long now){
+            // Only a positive first ACK can start a new interval. Never treat an uncertain send as a first ACK.
+            if(!eligible || !rules.Repeat || State!=Signal.Waiting || queued==null ||
+               (queued.State!=Receipt.Submitted && queued.State!=Receipt.Received)){
+                CancelRepeat();return false;
+            }
+            if(confirmedAt<0)confirmedAt=now;
+            return now-confirmedAt>=rules.RepeatMinutes*60000L && (repeat==null || repeat.SafeToRetry);
+        }
+        public void MarkQueued(Delivery item,bool again=false){
+            if(again)repeat=item;else {queued=item;confirmedAt=-1;}
+            lastSkip=null;
+        }
+        public bool FirstSkip(string reason){if(lastSkip==reason)return false;lastSkip=reason;return true;}
+        public void CancelRepeat(){if(repeat!=null)repeat.Cancel();confirmedAt=-1;}
+        public void CancelQueued(){if(queued!=null)queued.Cancel();CancelRepeat();}
+        void ResetDelivery(){CancelQueued();queued=repeat=null;lastSkip=null;}
+        void SetPrompt(Prompt next){
+            if(next!=Request)ResetDelivery();
+            Request=next;
+        }
         long lostAt = -1;
         const int GraceMs=6000;
         string selection;
@@ -33,14 +64,15 @@ namespace PawPing {
         public void Update(Reading r, long now) {
             Notify = WaitingNotice = false;
             Switched = Discontinuous = false;
-            bool sameWindow = window!=IntPtr.Zero && window==r.Window && now-last<=12000;
+            bool changedProcess=processId!=r.ProcessId;
+            bool sameWindow = !changedProcess && window!=IntPtr.Zero && window==r.Window && now-last<=12000;
             // A missing sample is never positive evidence of either work or completion.
             if (r.State==Signal.Unknown && sameWindow && start>=0 && lostAt<0 && now-last<=GraceMs)
                 lostAt=last;
             if (lostAt>=0) {
                 bool recent=sameWindow && now-lostAt<=GraceMs;
                 if(recent && r.State==Signal.Unknown){
-                    State=Signal.Recovering;
+                    CancelQueued();State=Signal.Recovering;
                     return;
                 }
                 // Resume only on a positive signal from the original selection.
@@ -49,66 +81,69 @@ namespace PawPing {
             }
             Switched = window==r.Window && selection!=r.Selection && last>=0 && State!=Signal.Unknown && r.State!=Signal.Unknown;
             selection=r.Selection;
-            Discontinuous |= Switched || window != r.Window || now - last > 12000 || r.State == Signal.Offline || r.State == Signal.Unknown;
+            Discontinuous |= changedProcess || Switched || window != r.Window || now - last > 12000 || r.State == Signal.Offline || r.State == Signal.Unknown;
             if (Discontinuous) {
-                start = quiet = -1; Elapsed = 0; asked = false;
+                ResetDelivery();start = quiet = -1; Elapsed = 0; SetPrompt(Prompt.None);
             }
-            last = now; window = r.Window;
+            // No stale queue entries after a new round, or once a request has disappeared.
+            if(r.State==Signal.Busy)ResetDelivery();
+            if(r.State==Signal.Idle && Request!=Prompt.None)CancelQueued();
+            // A blocked UIA call must not count as several observations of idle.
+            if(now-last>3500)idleSamples=0;
+            last = now; window = r.Window;processId=r.ProcessId;
             State = r.State;
             if (State == Signal.Busy || State == Signal.Waiting) {
                 quiet = -1;
                 if (start < 0) start = now;
-                WaitingNotice = State == Signal.Waiting && !asked;
-                asked = State == Signal.Waiting;
+                WaitingNotice = State == Signal.Waiting && Request!=r.Request;
+                SetPrompt(r.Request);
             }
             if (start < 0) return;
             Elapsed = now - start;
             if (State != Signal.Idle) return;
-            if (quiet < 0) quiet = now;
+            if (quiet < 0) {quiet = now;idleSamples=0;}
+            if(idleSamples==0)confirmSince=now;
             Elapsed = quiet - start;
-            if (now - quiet < 4000) { State = Signal.Ending; return; }
+            if (++idleSamples < 3 || now - confirmSince < 4000) { State = Signal.Ending; return; }
             State = Signal.Ended;
-            Notify = !asked;
-            start = quiet = -1; asked = false;
+            Notify = Request==Prompt.None;
+            start = quiet = -1; SetPrompt(Prompt.None);
         }
     }
 
-    // One unacknowledged return per app, discarded on any ambiguous observation.
-    class Pending {
-        bool pending;
-        public bool Check(bool eligible, bool invalid, bool active, bool away){
-            if(invalid || (active && !away)){pending=false; return false;}
-            pending |= eligible;
-            if(!pending || !away)return false;
-            pending=false; return true;
-        }
-    }
     class Signals {
-        bool deny, allow, discuss, answer, dictation;
-        int remaining=14;
+        bool approval, question, dictation;
+        int deny=-100, allow=-100, discuss=-100, answer=-100;
+        int position;
+        const int ComposerButtons=14, PromptButtons=32, PairDistance=6;
         string idle, busy, wait;
         readonly bool cherry;
         public Signals(bool cherryApp){cherry=cherryApp;}
         public void Add(string label,bool enabled){
             string n=label.Trim().ToLowerInvariant();
+            if(Sensor.IsJump(n))return;
+            if(++position>PromptButtons)return;
             if(cherry){
-                deny |= enabled && (n=="拒绝" || n=="deny");
-                allow |= enabled && (n=="允许" || n=="执行" || n=="allow" || n=="run");
-                discuss |= enabled && (n=="先讨论" || n=="discuss first");
+                if(enabled && (n=="拒绝" || n=="deny"))deny=position;
+                if(enabled && (n=="允许" || n=="执行" || n=="allow" || n=="run"))allow=position;
+                if(enabled && (n=="先讨论" || n=="discuss first"))discuss=position;
                 // Submit may be disabled until the first option is selected.
-                answer |= n=="提交" || n=="下一个" || n=="submit" || n=="next" || n=="跳过访谈，直接制定计划";
-            } else if(Sensor.IsJump(n)) return;
+                if(n=="提交" || n=="下一个" || n=="submit" || n=="next" || n=="跳过访谈，直接制定计划")answer=position;
+                approval |= deny>0 && Math.Abs(deny-allow)<=PairDistance;
+                question |= discuss>0 && Math.Abs(discuss-answer)<=PairDistance;
+            }
             Signal signal=Sensor.Identify(n,cherry);
             if(signal==Signal.Waiting && enabled)wait=n;
             // The composer stop control can briefly be disabled while sending.
-            if(remaining-- <= 0)return;
+            if(position>ComposerButtons)return;
             if(!cherry && (n=="听写" || n=="dictate"))dictation=true;
             if(signal==Signal.Idle)idle=n;
-            if(signal==Signal.Busy && (enabled || (!cherry && (n=="停止" || n=="stop"))))busy=n;
+            if(signal==Signal.Busy && (enabled || !cherry))busy=n;
         }
         public Reading Result(IntPtr h,bool minimized){
-            if(wait!=null || (deny && allow))return new Reading(Signal.Waiting,wait??"授权选择",h);
-            if(discuss && answer)return new Reading(Signal.Waiting,"等待回答",h);
+            if(question && (wait!=null || approval))return new Reading(Signal.Unknown,"请求类型冲突",h);
+            if(wait!=null || approval)return new Reading(Signal.Waiting,wait??"授权选择",h);
+            if(question)return new Reading(Signal.Waiting,"等待回答",h,Prompt.Question);
             if(busy!=null && idle!=null)return new Reading(Signal.Unknown,"控件信号冲突",h);
             if(busy!=null)return new Reading(Signal.Busy,busy,h);
             if(idle!=null)return new Reading(Signal.Idle,idle,h);
@@ -120,9 +155,13 @@ namespace PawPing {
         [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref Input input);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-        public static uint AwaySeconds() {
+        [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint process);
+        public static Activity LastActivity() {
             var input = new Input { size = (uint)Marshal.SizeOf(typeof(Input)) };
-            return GetLastInputInfo(ref input) ? unchecked((uint)Environment.TickCount - input.tick) / 1000 : 0;
+            if(!GetLastInputInfo(ref input))return new Activity();
+            int elapsed=unchecked(Environment.TickCount-(int)input.tick);
+            return new Activity(input.tick,elapsed>0?(uint)elapsed/1000:0);
         }
         public static bool IsJump(string name) {
             return name.StartsWith("跳转到用户消息 ",StringComparison.Ordinal) ||
@@ -149,7 +188,7 @@ namespace PawPing {
                     new AndCondition(new PropertyCondition(SelectionItemPattern.IsSelectedProperty,true),
                                      new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem)));
                 if(selected.Count==1) result.Selection=string.Join(":",selected[0].GetRuntimeId());
-            } catch (Exception) { return new Reading(Signal.Unknown,"选中项暂不可用",result.Window); }
+            } catch (Exception) { return new Reading(Signal.Unknown,"选中项暂不可用",result.Window){ProcessId=result.ProcessId}; }
             return result;
         }
         static Reading Sample(string app) {
@@ -161,7 +200,13 @@ namespace PawPing {
                 }
                 if (count == 0) return new Reading(Signal.Offline,"未找到主窗口",h);
                 if (count > 1) return new Reading(Signal.Unknown,"多个主窗口",h);
-                return Inspect(h,app=="Cherry Studio");
+                uint pid,after;GetWindowThreadProcessId(h,out pid);
+                if(pid==0)return new Reading(Signal.Offline,"窗口已关闭",IntPtr.Zero);
+                if(IsHungAppWindow(h))return new Reading(Signal.Unknown,"窗口无响应",h){ProcessId=pid};
+                var reading=Inspect(h,app=="Cherry Studio");
+                GetWindowThreadProcessId(h,out after);
+                if(after!=pid)return new Reading(Signal.Unknown,"窗口已变化",IntPtr.Zero);
+                reading.ProcessId=pid;return reading;
             } catch (Exception e) { return new Reading(Signal.Unknown,e.GetType().Name,h); }
         }
         internal static Reading Inspect(IntPtr h,bool cherry) {

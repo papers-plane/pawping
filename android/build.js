@@ -1,7 +1,8 @@
 // Run from a clean directory: node <path>/android/build.js <JDK> <build-tools> <android.jar> <ZXing core.jar>
 const path=require('path'),fs=require('fs'),cp=require('child_process'),crypto=require('crypto');
 const [jdk,tools,android,core]=process.argv.slice(2).map(x=>path.resolve(x));
-const out=path.resolve(__dirname,'../bin'),work=fs.mkdtempSync(path.join(out,'mobile-'));
+const out=path.resolve(__dirname,'../bin');fs.mkdirSync(out,{recursive:true});
+const work=fs.mkdtempSync(path.join(out,'mobile-'));
 const java=name=>path.join(jdk,'bin',name+'.exe'),tool=name=>path.join(tools,name+'.exe');
 function run(cmd,...args){cp.execFileSync(cmd,args,{stdio:'inherit',env:{...process.env,PP_PASS:pass}})}
 const secrets=path.join(process.env.LOCALAPPDATA,'PawPing','debug-signing');fs.mkdirSync(secrets,{recursive:true});
@@ -13,7 +14,7 @@ const dir=path.join(__dirname,'src/dev/pawping'),classes=path.join(work,'classes
 run(java('javac'),'-encoding','UTF-8','-source','8','-target','8','-bootclasspath',path.join(tools,'core-lambda-stubs.jar')+';'+android,'-classpath',core,'-d',classes,...fs.readdirSync(dir).filter(x=>x.endsWith('.java')).map(x=>path.join(dir,x)));
 const jar=path.join(work,'app.jar');run(java('jar'),'cf',jar,'-C',classes,'.');
 run(java('java'),'-cp',path.join(tools,'lib/d8.jar'),'com.android.tools.r8.D8','--min-api','28','--lib',android,'--output',work,jar,core);
-const raw=path.join(work,'raw.apk'),aligned=path.join(work,'aligned.apk'),apk=path.join(out,'PawPing-0.4.1.apk');
+const raw=path.join(work,'raw.apk'),aligned=path.join(work,'aligned.apk'),apk=path.join(out,'PawPing-0.5.0-local.apk');
 const res=path.join(work,'resources.zip');run(tool('aapt2'),'compile','--dir',path.join(__dirname,'res'),'-o',res);
 run(tool('aapt2'),'link',res,'-I',android,'--manifest',path.join(__dirname,'AndroidManifest.xml'),'-o',raw);
 run(java('jar'),'uf',raw,'-C',work,'classes.dex');run(tool('zipalign'),'-f','4',raw,aligned);

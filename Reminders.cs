@@ -1,0 +1,96 @@
+using System;
+using System.IO;
+
+namespace PawPing {
+    sealed class ReminderSettings {
+        public int AwaySeconds=90, MinimumSeconds=30, RepeatMinutes=5;
+        public bool Always, FilterShort=true, Merge=true, Repeat;
+        public bool Eligible(Round t){return t.Notify && (!FilterShort || t.Elapsed>=MinimumSeconds*1000L);}
+        public static ReminderSettings Load(string path){
+            try{
+                if(!File.Exists(path) || new FileInfo(path).Length>2048)return new ReminderSettings();
+                var lines=File.ReadAllLines(path);var r=new ReminderSettings();
+                if(lines.Length==8 && lines[0]=="PawPing reminders:1" &&
+                    int.TryParse(lines[1],out r.AwaySeconds) && r.AwaySeconds>=5 && r.AwaySeconds<=3600 &&
+                    int.TryParse(lines[2],out r.MinimumSeconds) && r.MinimumSeconds>=1 && r.MinimumSeconds<=3600 &&
+                    int.TryParse(lines[3],out r.RepeatMinutes) && r.RepeatMinutes>=1 && r.RepeatMinutes<=60 &&
+                    bool.TryParse(lines[4],out r.Always) && bool.TryParse(lines[5],out r.FilterShort) &&
+                    bool.TryParse(lines[6],out r.Merge) && bool.TryParse(lines[7],out r.Repeat))return r;
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+            return new ReminderSettings();
+        }
+        public void Save(string path){
+            SettingsFile.Write(path,new[]{"PawPing reminders:1",AwaySeconds.ToString(),MinimumSeconds.ToString(),
+                RepeatMinutes.ToString(),Always.ToString(),FilterShort.ToString(),Merge.ToString(),Repeat.ToString()});
+        }
+    }
+
+    // Input is a session-local tick, never a key, cursor coordinate or wall-clock timestamp.
+    struct Activity {
+        public readonly uint? Input;
+        public readonly uint Seconds;
+        public Activity(uint input,uint seconds){Input=input;Seconds=seconds;}
+        public bool Away(ReminderSettings settings){return Input.HasValue && Seconds>=settings.AwaySeconds;}
+    }
+
+    // One candidate per client. All scheduling is on the UI thread; only Delivery crosses threads.
+    sealed class Pending {
+        const int MergeMs=5000;
+        uint? firstIdle, stamp;
+        bool pending, combined;
+        long readyAt=-1;
+        Delivery submitted;
+        public void Clear(){
+            if(submitted!=null)submitted.Cancel();
+            firstIdle=stamp=null;pending=combined=false;readyAt=-1;submitted=null;
+        }
+        public void Observe(Round round,bool foreground,Activity input,ReminderSettings rules,long now){
+            if(round.Discontinuous || (round.State!=Signal.Idle && round.State!=Signal.Ended && round.State!=Signal.Ending)){
+                Clear();return;
+            }
+            if(round.State==Signal.Ending){
+                if(!firstIdle.HasValue)firstIdle=input.Input;
+                return;
+            }
+            if(round.State==Signal.Ended){
+                // Leaving the foreground app open is not evidence that someone saw the result.
+                bool seen=foreground && !rules.Always && firstIdle!=input.Input;
+                if(!rules.Eligible(round) || seen){Clear();return;}
+                pending=true;stamp=input.Input;
+            }
+            if(pending && readyAt<0 && (rules.Always || input.Away(rules)))readyAt=now;
+        }
+        public void Submitted(Delivery item,bool merged){
+            pending=false;submitted=item;combined=merged;
+        }
+        void Validate(Activity input,ReminderSettings rules,long now){
+            if(!pending && submitted==null)return;
+            if(!rules.Always && (!input.Input.HasValue || stamp!=input.Input || readyAt>=0 && !input.Away(rules))){Clear();return;}
+            // A sibling starting new work may withdraw a shared, still unwritten notification.
+            // The surviving completion is independent; never replay a disconnect or uncertain write.
+            if(submitted!=null && submitted.State!=Receipt.Queued){
+                if(combined && submitted.State==Receipt.Cancelled && now-readyAt<=12000){
+                    pending=true;submitted=null; // retain combined to bypass a second merge delay
+                }
+                else {Clear();return;}
+            }
+            if(readyAt>=0 && now-readyAt>12000)Clear();
+        }
+        // Return a bit mask (ChatGPT=1, Cherry Studio=2) and a one-shot wakeup only when needed.
+        public static int Due(Pending[] slots,Round[] rounds,Activity input,ReminderSettings rules,long now,out int delay){
+            delay=0;
+            foreach(var slot in slots)slot.Validate(input,rules,now);
+            bool a=slots[0].pending && slots[0].readyAt>=0,b=slots[1].pending && slots[1].readyAt>=0;
+            if(!a && !b)return 0;
+            if(a && b && rules.Merge && Math.Abs(slots[0].readyAt-slots[1].readyAt)<=MergeMs)return 3;
+            int first=a && (!b || slots[0].readyAt<=slots[1].readyAt)?0:1;
+            var other=rounds[1-first].State;
+            if(rules.Merge && !slots[first].combined && (other==Signal.Busy || other==Signal.Ending || slots[1-first].pending)){
+                long left=slots[first].readyAt+MergeMs-now;
+                if(left>0){delay=(int)left;return 0;}
+            }
+            return 1<<first;
+        }
+        public static string Summary(string chat,string cherry){return "均已恢复空闲：ChatGPT "+chat+"、Cherry Studio "+cherry;}
+    }
+}

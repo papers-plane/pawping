@@ -1,21 +1,152 @@
+﻿param([ValidateSet('Monitoring','Paused')][string]$Measure)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-Add-Type 'using System;using System.Runtime.InteropServices; public class LocalTest { [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l); }'
-$p=Start-Process (Join-Path $PSScriptRoot 'bin\PawPing-0.4.1.exe') -PassThru
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class LocalTest {
+    delegate bool Visitor(IntPtr hwnd,IntPtr param);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visitor cb,IntPtr param);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd,StringBuilder title,int size);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd,int cmd);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageW")] static extern IntPtr ReadRow(IntPtr hwnd,int msg,IntPtr index,StringBuilder text);
+    // WinForms can expose the list but not its items through UI Automation.
+    public static bool HasEvent(IntPtr list,string suffix){
+        int count=SendMessage(list,0x018B,IntPtr.Zero,IntPtr.Zero).ToInt32(); // LB_GETCOUNT
+        var text=new StringBuilder(4096);
+        for(int i=0;i<count;i++){
+            int length=SendMessage(list,0x018A,(IntPtr)i,IntPtr.Zero).ToInt32(); // LB_GETTEXTLEN
+            if(length<0 || length>=text.Capacity)continue;
+            if(ReadRow(list,0x0189,(IntPtr)i,text).ToInt32()>=0 && text.ToString().EndsWith(suffix,StringComparison.Ordinal))return true;
+        }
+        return false;
+    }
+    // MainWindowHandle may be zero when minimized or refer to the always-on-top pet.
+    public static IntPtr Panel(int processId){
+        IntPtr result=IntPtr.Zero;
+        EnumWindows(delegate(IntPtr hwnd,IntPtr param){
+            int pid;GetWindowThreadProcessId(hwnd,out pid);
+            if(pid==processId){
+                var title=new StringBuilder(160);GetWindowText(hwnd,title,title.Capacity);
+                if(title.ToString().StartsWith("PawPing  ",StringComparison.Ordinal)){result=hwnd;return false;}
+            }
+            return true;
+        },IntPtr.Zero);
+        return result;
+    }
+}
+'@
+$exe=Join-Path $PSScriptRoot 'bin\PawPing-0.12.0.exe'
+if(Get-Process -Name 'PawPing-0.12.0' -ErrorAction SilentlyContinue){throw 'Close the existing instance before this test'}
+$p=Start-Process $exe -ArgumentList '--panel','--no-restore' -WindowStyle Normal -PassThru
 try {
-  Start-Sleep 5
-  $p.Refresh()
-  $root=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-  $all=$root.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
-  $buttons=@($all|Where-Object {$_.Current.ClassName -like '*BUTTON*' -and $_.Current.Name.Length -le 6 -and $_.Current.Name.Length -ne 0})
-  $list=@($all |Where-Object {$_.Current.ClassName -like '*LISTBOX*'})
-  if ($buttons.Count -ne 3 -or $list.Count -ne 1){$all | ForEach-Object {$_.Current.ClassName};throw 'Unexpected control layout'}
-  function Logs { [LocalTest]::SendMessage($list[0].Current.NativeWindowHandle,395,0,0).ToInt32() }
-  foreach($i in 1,2,1){
-    $count=Logs
-    [void][LocalTest]::SendMessage($buttons[$i].Current.NativeWindowHandle,245,0,0)
-    Start-Sleep -Milliseconds 350
-    if((Logs) -le $count){throw "No event for button $i"}
+  [void]$p.WaitForInputIdle(5000)
+  $limit=[DateTime]::UtcNow.AddSeconds(8)
+  do {
+    $handle=[LocalTest]::Panel($p.Id)
+    if($handle -ne [IntPtr]::Zero){break}
+    Start-Sleep -Milliseconds 100
+  } while(!$p.HasExited -and [DateTime]::UtcNow -lt $limit)
+  if($handle -eq [IntPtr]::Zero){throw 'Panel not found'}
+  [void][LocalTest]::ShowWindowAsync($handle,9)
+  Start-Sleep -Milliseconds 500
+  $root=[System.Windows.Automation.AutomationElement]::FromHandle($handle)
+  # Only walk the panel started by this script. Re-query on page changes; handles are created lazily.
+  function Visible-Controls {
+    $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | Where-Object {!$_.Current.IsOffscreen}
   }
-  'PASS pause, local notification request, resume'
-} finally { if(!$p.HasExited){[void]$p.CloseMainWindow(); if(!$p.WaitForExit(4000)){throw 'Close failed'}} }
+  function Button-ByLabel($label) {
+    $deadline=[DateTime]::UtcNow.AddSeconds(3)
+    do {
+      $matchesFound=@(Visible-Controls | Where-Object {$_.Current.ClassName -like '*BUTTON*' -and $_.Current.Name -eq $label})
+      if($matchesFound.Count -eq 1){return $matchesFound[0]}
+      Start-Sleep -Milliseconds 100
+    } while([DateTime]::UtcNow -lt $deadline)
+    throw "Expected one visible button: $label"
+  }
+  function Click-Button($label) {
+    $button=Button-ByLabel $label
+    if(!$button.Current.IsEnabled){throw "Disabled: $label"}
+    [void][LocalTest]::SendMessage($button.Current.NativeWindowHandle,245,0,0)
+  }
+  function Measure-Background($state) {
+    # Minimize only the test process. Its Resize handler hides the panel but keeps the pet.
+    [void][LocalTest]::ShowWindowAsync($handle,6)
+    Start-Sleep -Seconds 3
+    if([LocalTest]::IsWindowVisible($handle)){throw 'Panel was not hidden'}
+    $p.Refresh();$cpu=$p.TotalProcessorTime;$watch=[Diagnostics.Stopwatch]::StartNew()
+    $samples=for($i=0;$i -lt 30;$i++) {
+      Start-Sleep -Milliseconds 1000
+      $p.Refresh()
+      if($p.HasExited -or [LocalTest]::IsWindowVisible($handle)){throw 'Interrupted measurement'}
+      [PSCustomObject]@{Resident=$p.WorkingSet64/1MB;Private=$p.PrivateMemorySize64/1MB}
+    }
+    $ms=$watch.Elapsed.TotalMilliseconds;$used=($p.TotalProcessorTime-$cpu).TotalMilliseconds
+    $ws=$samples | Measure-Object -Property Resident -Average -Maximum
+    $privateBytes=$samples | Measure-Object -Property Private -Average
+    '{0}: {1:F1}s, CPU_ms={2:F1}, total_CPU={3:F3}% on {4} logical CPUs, working_set_avg={5:F1} MiB, sampled_max={6:F1} MiB, private_avg={7:F1} MiB' -f $state,($ms/1000),$used,(100*$used/$ms/[Environment]::ProcessorCount),[Environment]::ProcessorCount,$ws.Average,$ws.Maximum,$privateBytes.Average
+  }
+  [void](Button-ByLabel '暂停监控')
+  if($Measure){
+    # Separate processes give each measurement a clean startup. Do not attempt to restore a hidden WinForms panel via SW_RESTORE.
+    if($Measure -eq 'Paused'){Click-Button '暂停监控'; [void](Button-ByLabel '继续监控')}
+    Measure-Background $Measure
+  } else {
+  if(@(Visible-Controls | Where-Object {$_.Current.ClassName -like '*LISTBOX*'}).Count){throw 'History visible on home screen'}
+  [void][LocalTest]::ShowWindowAsync($handle,6)
+  Start-Sleep -Milliseconds 400
+  if([LocalTest]::IsWindowVisible($handle)){throw 'First panel did not hide'}
+  $second=Start-Process $exe -ArgumentList '--no-restore' -PassThru
+  try {
+    if(!$second.WaitForExit(5000) -or $second.ExitCode -ne 0){throw 'Second process did not exit'}
+    $deadline=[DateTime]::UtcNow.AddSeconds(4)
+    while(![LocalTest]::IsWindowVisible($handle) -and [DateTime]::UtcNow -lt $deadline){Start-Sleep -Milliseconds 80}
+    if($p.HasExited -or [LocalTest]::Panel($p.Id) -ne $handle -or ![LocalTest]::IsWindowVisible($handle)){throw 'Original panel not restored'}
+    $root=[System.Windows.Automation.AutomationElement]::FromHandle($handle)
+    Click-Button '关于'
+    Click-Button '返回'
+    'PASS second launch restores original panel, opens About and exits secondary process'
+  } finally {
+    if(!$second.HasExited){
+      $extra=[LocalTest]::Panel($second.Id)
+      if($extra -ne [IntPtr]::Zero){[void][LocalTest]::PostMessage($extra,16,0,0)}
+    }
+  }
+  Click-Button '暂停监控'
+  [void](Button-ByLabel '继续监控')
+  Click-Button '提醒设置'
+  Click-Button '测试本机提醒'
+  Click-Button '返回'
+  Click-Button '继续监控'
+  [void](Button-ByLabel '暂停监控')
+  Click-Button '活动记录'
+  $list=@(Visible-Controls | Where-Object {$_.Current.ClassName -like '*LISTBOX*'})
+  if($list.Count -ne 1){throw 'Event list not found'}
+  foreach($line in '监控已暂停','测试 · 已请求本机提醒：本机通知测试，不是真实任务','重新监控，不补发旧通知'){
+    if(![LocalTest]::HasEvent($list[0].Current.NativeWindowHandle,$line)){throw "Missing event: $line"}
+  }
+  Click-Button '返回'
+  'PASS home, pause, settings, local request, resume, activity log'
+  $entry=@(Visible-Controls | Where-Object {$_.Current.ClassName -like '*BUTTON*' -and $_.Current.Name -in '连接手机','管理连接'})
+  if($entry.Count -ne 1){throw 'Phone entry missing'}
+  Click-Button $entry[0].Current.Name
+  [void](Button-ByLabel '返回')
+  if(@(Visible-Controls | Where-Object {$_.Current.Name -in '开启局域网配对','重试原地址'}).Count -ne 1){throw 'Pairing guide missing'}
+  Click-Button '返回'
+  [void](Button-ByLabel '暂停监控')
+  'PASS phone guide without starting network service'
+  }
+} finally {
+  if(!$p.HasExited){
+    $panel=[LocalTest]::Panel($p.Id)
+    if($panel -ne [IntPtr]::Zero){[void][LocalTest]::PostMessage($panel,16,0,0)}
+    if(!$p.WaitForExit(5000)){Write-Error 'Panel did not exit after WM_CLOSE'}
+  }
+}
+if($p.ExitCode -ne 0){throw "Panel exit code: $($p.ExitCode)"}
+'PASS panel closed and process exited'

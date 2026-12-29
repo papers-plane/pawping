@@ -13,7 +13,7 @@ import com.google.zxing.qrcode.QRCodeReader;
 public class Main extends Activity implements TextureView.SurfaceTextureListener {
     Camera camera; TextureView preview;TextView state;boolean scanning;long next;
     final Handler handler=new Handler(Looper.getMainLooper());
-    final Runnable refresh=new Runnable(){public void run(){if(!scanning)state.setText(Receiver.status);handler.postDelayed(this,1000);}};
+    final Runnable refresh=new Runnable(){public void run(){if(!scanning){state.setText(Receiver.status);if(!lastTest.contentEquals(testResult.getText()))testResult.setText(lastTest);}handler.postDelayed(this,1000);}};
     TextView label(LinearLayout root,String s,int size){TextView t=new TextView(this);t.setTextSize(size);t.setText(s);t.setPadding(0,12,0,12);root.addView(t);return t;}
     void button(LinearLayout root,String text,View.OnClickListener l){Button b=new Button(this);b.setText(text);b.setOnClickListener(l);root.addView(b);}
     public void onCreate(Bundle saved){super.onCreate(saved);
@@ -23,14 +23,26 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
         ScrollView scroll=new ScrollView(this);options=scroll;root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);scroll.addView(panel);
         label(panel,"同一家庭网络下，在电脑点击「连接手机」→「开启局域网配对」。",15);
-        button(panel,"扫码连接电脑",v->ask());button(panel,"断开并停止接收",v->stopService(new Intent(this,Receiver.class)));
+        button(panel,"扫码连接电脑",v->{if(SavedPair.exists(this))toast("请先忘记已配对的电脑");else ask();});
+        button(panel,"暂停接收",v->Receiver.pause(this));
+        button(panel,"恢复已配对的电脑",v->{
+            if(!SavedPair.exists(this)){toast("尚未记住电脑，请先扫码");return;}
+            if(SavedPair.enable(this,true))Receiver.restore(this);else toast("恢复失败");
+        });
+        button(panel,"忘记电脑",v->new AlertDialog.Builder(this).setMessage("停止接收并删除手机保存的配对？电脑端撤销可让旧码失效。")
+            .setNegativeButton("取消",null).setPositiveButton("忘记",(dialog,which)->{
+                Receiver.pause(this);
+                try{SavedPair.forget(this);Receiver.status="已忘记电脑";}catch(Exception e){toast("删除失败，请重试");}
+            }).show());
         diagnostics=label(panel,"",15);
         button(panel,"启用声振提醒并测试（3 秒后）",v->test());
         button(panel,"工作提醒设置 · 悬浮与声音",v->settings());
-        label(panel,"本机测试无需连接电脑。若只在通知栏显示，请在系统设置检查悬浮通知和锁屏通知。",14);
+        testResult=label(panel,lastTest,14);
+        label(panel,"本机测试无需连接电脑。提醒遵循手机的音量和勿扰设置。",14);
         preview=new TextureView(this);preview.setSurfaceTextureListener(this);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));preview.setVisibility(View.GONE);setContentView(root);
     }
-    View options;TextView diagnostics;
+    View options;TextView diagnostics,testResult;
+    static String lastTest="";
     static long nextTest;
     void test(){
         NotificationManager nm=getSystemService(NotificationManager.class);
@@ -40,7 +52,15 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
         Alerts.enable(nm);diagnostics.setText(Alerts.describe(this));
         nextTest=SystemClock.elapsedRealtime()+4000;
         toast("3 秒后发送本机提醒，可以切到其他应用");
-        Context ctx=getApplicationContext();handler.postDelayed(()->Alerts.post(ctx,"PawPing","本机测试 · 工作提醒使用同一通知通道"),3000);
+        testResult.setText(lastTest="等待发送本机通知…");
+        Context ctx=getApplicationContext();handler.postDelayed(()->{
+            try {
+                lastTest=Alerts.post(ctx,"PawPing","本机测试 · 工作提醒使用同一通知通道")
+                    ? "已请求系统发送通知，无法确认实际响铃或振动。" : "未发送：请检查通知权限和工作提醒通道。";
+            } catch(SecurityException denied){lastTest="系统拒绝发送通知，请检查通知权限。";}
+            testResult.setText(lastTest);
+            diagnostics.setText(Alerts.describe(ctx));
+        },3000);
     }
     void settings(){
         NotificationManager nm=getSystemService(NotificationManager.class);
@@ -69,12 +89,17 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
                 try{code=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(new PlanarYUVLuminanceSource(data,s.width,s.height,0,0,s.width,s.height,false)))).getText();}
                 catch(Exception ignored){return;}
                 try{new Link(code).socket.close();}catch(Exception bad){toast("请扫 PawPing 局域网配对码");next+=2000;return;}
-                release();startForegroundService(new Intent(this,Receiver.class).putExtra("pair",code));
+                release();
+                if(code.startsWith("PP2|"))new AlertDialog.Builder(this).setTitle("记住这台电脑？")
+                    .setMessage("仅限可信电脑。首次连接成功后加密保存配对，开机后尝试重连，并向电脑报告通知、勿扰和声振限制。可随时暂停或忘记。")
+                    .setNegativeButton("取消",null).setPositiveButton("记住并连接",(d,w)->connect(code)).show();
+                else connect(code);
             });camera.startPreview();
         }catch(Exception ex){release();toast("无法打开摄像头，请检查相机权限");}
     }
     void release(){scanning=false;if(camera!=null){camera.setPreviewCallback(null);camera.release();camera=null;}options.setVisibility(View.VISIBLE);preview.setVisibility(View.GONE);}
-    public void onResume(){super.onResume();diagnostics.setText(Alerts.describe(this));handler.post(refresh);}
+    void connect(String code){startForegroundService(new Intent(this,Receiver.class).putExtra("pair",code));}
+    public void onResume(){super.onResume();Receiver.restore(this);diagnostics.setText(Alerts.describe(this));handler.post(refresh);}
     public void onPause(){handler.removeCallbacks(refresh);release();super.onPause();}
     public void onSurfaceTextureAvailable(SurfaceTexture t,int w,int h){open();}
     public boolean onSurfaceTextureDestroyed(SurfaceTexture t){release();return true;}

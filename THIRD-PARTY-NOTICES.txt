@@ -1,4 +1,4 @@
-Third-party notices — PawPing 0.4.1
+Third-party notices — PawPing
 
 https://github.com/codebude/QRCoder/blob/v1.6.0/LICENSE.txt
 
