@@ -8,7 +8,7 @@ namespace PawPing {
         bool ready;
         int Px(int n){return (int)Math.Round(n*dpi/96.0);}
         readonly Label header=new Label{Text="AI 工作状态    /    只读检测"};
-        readonly Label note=new Label{Text="仅本机 · 手机推送为模拟。恢复空闲不代表任务成功。",ForeColor=Color.DimGray};
+        readonly Label note=new Label{Text="局域网未开启 · 恢复空闲不代表任务成功。",ForeColor=Color.DimGray};
         readonly Label[] labels=new Label[2];
         readonly Button pause=new Button{Text="暂停监控"}, test=new Button{Text="测试本机提醒"};
         public static int LayoutTests(){
@@ -31,9 +31,9 @@ namespace PawPing {
             return cases;
         }
         void Setup(){
-            Text="PawPing  ·  功能验证版 0.2";AutoScaleMode=AutoScaleMode.None;
+            Text="PawPing  ·  功能验证版 0.4.1";AutoScaleMode=AutoScaleMode.None;
             StartPosition=FormStartPosition.Manual;Location=Screen.FromPoint(Cursor.Position).WorkingArea.Location;
-            Controls.Add(header);
+            Controls.Add(header);Controls.Add(phone);phone.Click+=delegate{Options();};
             for(int i=0;i<2;i++){
                 labels[i]=new Label{Text=Apps[i]};rows[i]=new Label{Text="等待首次采样…",AutoEllipsis=true};
                 Controls.Add(labels[i]);Controls.Add(rows[i]);
@@ -48,7 +48,8 @@ namespace PawPing {
             SuspendLayout();
             int h=ClientSize.Height, pad=Px(16), width=ClientSize.Width-2*pad;
             bool narrow=width<Px(505);
-            header.SetBounds(pad,Px(12),width,Px(27));
+            header.SetBounds(pad,Px(12),width-Px(115),Px(27));
+            phone.SetBounds(ClientSize.Width-pad-Px(108),Px(6),Px(108),Px(33));
             for(int i=0;i<2;i++){
                 int y=Px(46+i*(narrow?51:33));
                 labels[i].SetBounds(pad,y,Px(118),Px(23));
