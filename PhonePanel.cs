@@ -38,7 +38,10 @@ namespace PawPing {
                     }
                 }
             };
-            retry.Click+=delegate{if(lan==null && profile.Exists)RestorePair();else {OpenPhone();Arrange();}};
+            retry.Click+=delegate{
+                if(lan==null && profile.Exists){networkTimer.Stop();retryIndex=0;restoreOnChange=true;RestorePair();}
+                else {OpenPhone();Arrange();}
+            };
             send.Click+=delegate{
                 SendNotice(null,"PawPing","手机测试","连接成功，可以接收提醒了。");
             };

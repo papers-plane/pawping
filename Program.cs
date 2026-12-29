@@ -41,7 +41,7 @@ namespace PawPing {
             string detail="";
             for(int i=0;i<rounds.Length;i++){
                 var r=rounds[i];
-                string status=paused?"暂停":r.State==Signal.Waiting?(r.Request==Prompt.Question?"有问题等你回答":"正在等你授权"):Names[(int)r.State];
+                string status=paused?"暂停":r.NeedsRestore?"最小化无信号，请还原窗口":r.State==Signal.Waiting?(r.Request==Prompt.Question?"有问题等你回答":"正在等你授权"):Names[(int)r.State];
                 detail+=(i==0?"":"\n")+Apps[i]+" "+status;
             }
             pet.UpdateView(rounds,paused,completed,lan!=null && lan.Connected,detail);
@@ -131,7 +131,13 @@ namespace PawPing {
         }
         void PowerChanged(bool sleep){
             suspended=sleep;
-            if(!sleep)ScheduleCheck(1200);
+            if(sleep){
+                networkTimer.Stop();
+                if(page==Page.Phone)Navigate(Page.Home);
+            }else{
+                ScheduleCheck(1200);
+                EnsurePanelVisible();
+            }
             if(lan!=null)lan.ResetConnection();
             ResetSamples();Log(sleep?"电脑休眠 · 清除待发送提醒":"电脑已唤醒 · 重新检测，不补发旧通知");
         }
@@ -144,8 +150,8 @@ namespace PawPing {
             Setup();
             pause.Click += delegate {TogglePause();};
             test.Click += delegate {
-                Alert("测试", "本机通知测试，不是真实任务");
-                testNote.Text=DateTime.Now.ToString("HH:mm:ss")+" 已请求 Windows 发送通知";
+                testNote.Text=Alert("测试", "本机通知测试，不是真实任务")
+                    ?DateTime.Now.ToString("HH:mm:ss")+" 已请求 Windows 发送通知":"未能请求通知，请检查系统设置";
             };
             tray.Icon=Icon; tray.Text="PawPing · 双击打开"; tray.Visible=true;
             var menu = new ContextMenuStrip(); menu.Items.Add("打开",null,delegate {Restore();});
@@ -162,9 +168,25 @@ namespace PawPing {
                 Log("开始检测 · 最小化到托盘，关闭窗口退出");
             };
         }
-        void Restore(){Show();WindowState=FormWindowState.Normal;Activate();}
+        void EnsurePanelVisible(){
+            if(!Visible || WindowState!=FormWindowState.Normal || !ready)return;
+            // Don't reposition a deliberately straddled panel if its title bar is still reachable.
+            var titleBar=new Rectangle(Left,Top,Width,Math.Max(1,Px(28)));
+            foreach(var screen in Screen.AllScreens){
+                Rectangle shownTitle=Rectangle.Intersect(titleBar,screen.WorkingArea);
+                if(shownTitle.Width>=Px(96) && shownTitle.Height>=Px(12))return;
+            }
+            var area=Screen.FromRectangle(Bounds).WorkingArea;
+            Fit(dpi,area,Bounds);
+        }
+        void Restore(){Show();WindowState=FormWindowState.Normal;EnsurePanelVisible();Activate();}
         void Log(string msg){events.Items.Insert(0,DateTime.Now.ToString("HH:mm:ss")+"    "+msg);if(events.Items.Count>100)events.Items.RemoveAt(100);}
-        void Alert(string app,string message){tray.ShowBalloonTip(4000,"PawPing · "+app,message,ToolTipIcon.Info);Log(app+" · 已请求本机提醒："+message);}
+        bool Alert(string app,string message){
+            try{
+                tray.ShowBalloonTip(4000,"PawPing · "+app,message,ToolTipIcon.Info);
+                Log(app+" · 已请求本机提醒："+message);return true;
+            }catch(System.ComponentModel.Win32Exception){Log(app+" · Windows 未接受本机提醒请求");return false;}
+        }
         static readonly string[] Names={"未检测到","未知","空闲","工作中","等待确认","确认结束中","已回到空闲","重新检测中"};
         void UpdateDiagnosis(){diagnosis.Text=Apps[0]+"   ·   "+samples[0]+"\n"+Apps[1]+"   ·   "+samples[1];}
         void Apply(int i,Reading r,long at){
@@ -202,14 +224,16 @@ namespace PawPing {
             mergeTimer.Stop();
             if(exiting || suspended || paused)return;
             int delay,mask;
-            while((mask=Pending.Due(pending,rounds,input,rules,now,out delay))!=0){
+            var foreground=rules.Desktop?Sensor.GetForegroundWindow():IntPtr.Zero;
+            while((mask=Pending.Due(pending,rounds,input,rules,now,out delay,foreground))!=0){
                 int i=mask==2?1:0;
                 string app=mask==3?"PawPing":Apps[i];
                 string text=mask==3?Pending.Summary(Duration(rounds[0].Elapsed),Duration(rounds[1].Elapsed)):
                     "已恢复空闲，请查看结果 · "+Duration(rounds[i].Elapsed);
-                var item=SendNotice(null,app,mask==3?"两项恢复空闲":"恢复空闲",text,false,always?null:input.Input);
+                bool local=pending[i].Local;
+                var item=local?null:SendNotice(null,app,mask==3?"两项恢复空闲":"恢复空闲",text,false,always?null:input.Input);
                 for(int n=0;n<2;n++)if((mask&(1<<n))!=0)pending[n].Submitted(item,mask==3);
-                if(item==null && input.Away(rules))Alert(app,text);
+                if(local || item==null && input.Away(rules))Alert(app,text);
             }
             if(delay>0){mergeTimer.Interval=delay;mergeTimer.Start();}
         }
@@ -318,6 +342,11 @@ namespace PawPing {
             a.State=Signal.Ended;a.Notify=true;slots[0].Observe(a,true,click,rules,5000);
             a.State=Signal.Idle;a.Notify=false;slots[0].Observe(a,true,later,rules,125000);
             Check(due(later,125000)==0,"foreground input during confirmation clears pending");
+            slots[0].Clear();a.State=Signal.Ending;slots[0].Observe(a,true,here,rules,0);
+            slots[0].Observe(a,true,click,rules,2000);
+            a.State=Signal.Ended;a.Notify=true;slots[0].Observe(a,false,click,rules,4000);
+            a.State=Signal.Idle;a.Notify=false;slots[0].Observe(a,false,later,rules,124000);
+            Check(due(later,124000)==0,"foreground input is remembered even if focus leaves before confirmation");
             a.State=Signal.Ended;a.Notify=true;slots[0].Observe(a,false,here,rules,0);
             a.State=Signal.Idle;a.Notify=false;slots[0].Observe(a,false,later,rules,120000);
             Check(due(later,120000)==0,"new input after finish drops stale completion");
@@ -351,6 +380,27 @@ namespace PawPing {
                 if(rejected)d.Acknowledge(true,9);else d.Disconnect();
                 Check(!t.NeedsRepeat(true,rules,0) && !t.NeedsRepeat(true,rules,600000),"no repeat after "+d.State);
             }
+        }
+        static void DesktopTests(){
+            var cfg=new ReminderSettings{Desktop=true};var here=new Activity(10,1);var typing=new Activity(20,0);
+            var h=(IntPtr)17;var a=new Round();
+            for(int n=0;n<=17;n++)a.Update(new Reading(n<15?Signal.Busy:Signal.Idle,"",h),n*2000);
+            Check(a.Notify && a.Elapsed==30000 && !a.Discontinuous,"continuous 30 s desktop fixture");
+            var b=new Round{State=Signal.Busy,Elapsed=50000};var rounds=new[]{a,b};
+            var slots=new[]{new Pending(),new Pending()};int delay;
+            slots[0].Observe(a,false,here,cfg,0);
+            Check(slots[0].Local && Pending.Due(slots,rounds,typing,cfg,1000,out delay)==0 && delay==4000,"typing elsewhere keeps a pending local completion");
+            Check(Pending.Due(slots,rounds,typing,cfg,5000,out delay,h)==0 && Pending.Due(slots,rounds,typing,cfg,6000,out delay)==0,"return to the AI window cancels a local finish before dispatch");
+            slots[0].Observe(a,false,here,cfg,0);b.State=Signal.Ended;b.Notify=true;slots[1].Observe(b,false,typing,cfg,3100);
+            Check(Pending.Due(slots,rounds,typing,cfg,3100,out delay)==3 && slots[0].Local && slots[1].Local,"two local finishes share one desktop notification");
+            foreach(var s in slots)s.Submitted(null,true);
+            Check(Pending.Due(slots,rounds,new Activity(20,120),cfg,123100,out delay)==0,"no later phone replay of desktop alert");
+            slots[0].Clear();slots[1].Clear();slots[0].Observe(a,true,here,cfg,0);
+            Check(!slots[0].Local && Pending.Due(slots,rounds,here,cfg,0,out delay)==0,"foreground completion stays quiet");
+            slots[0].Clear();a.Elapsed=29999;slots[0].Observe(a,false,here,cfg,0);
+            Check(!slots[0].Local && Pending.Due(slots,rounds,here,cfg,0,out delay)==0,"short jobs do not alert the desktop");
+            a.Elapsed=30000;cfg.Always=true;slots[0].Observe(a,false,here,cfg,0);
+            Check(!slots[0].Local && Pending.Due(slots,rounds,here,cfg,0,out delay)==1,"always-send phone override does not also notify locally");
         }
         static void PromptTests(){
             var h=(IntPtr)1;
@@ -411,6 +461,7 @@ namespace PawPing {
                 Check(s.Delay(Signal.Offline)==6000 && s.Delay(Signal.Waiting)==1700,"missing client backs off and waiting resumes normal cadence");
             }
             ReminderTests();
+            DesktopTests();
             RecoveryTests();
             PromptTests();
             DeliveryTests();

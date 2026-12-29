@@ -12,8 +12,20 @@ namespace PawPing {
             profile=new PairStore(Path.Combine(sandbox,"pair.bin"));
             Setup();ShowInTaskbar=false;Opacity=0;
         }
+        // Exercise the production WndProc on this test form only. Never change the machine's power state.
+        void TestPowerMessage(int reason){
+            var m=Message.Create(Handle,0x0218,(IntPtr)reason,IntPtr.Zero);WndProc(ref m);
+        }
         internal void CheckDashboard(Action<bool,string> check){
             check(page==Page.Home && !events.Visible && !ips.Visible && !test.Visible,"home hides diagnostic details");
+            var start=Bounds;
+            Hide();Location=new Point(SystemInformation.VirtualScreen.Left-Width-100,SystemInformation.VirtualScreen.Top-Height-100);
+            Restore();
+            check(Screen.FromHandle(Handle).WorkingArea.Contains(Bounds),"restore brings a stranded hidden panel back into the work area");
+            Bounds=start;
+            var currentFont=pause.Font;
+            Fit(dpi,Screen.FromHandle(Handle).WorkingArea,Bounds);
+            check(ReferenceEquals(currentFont,pause.Font) && pause.Font.GetHeight(dpi)>0,"same DPI refit preserves button font for next paint");
             var queued=new Delivery("ChatGPT","休眠测试","test");rounds[0].MarkQueued(queued);
             var input=new Activity(1,100);int delay;
             pending[0].Observe(new Round{State=Signal.Ended,Notify=true,Elapsed=40000},false,input,rules,0);
@@ -33,11 +45,37 @@ namespace PawPing {
             check(brand.Text.Contains("授权") && cards[1].Text.Contains("等你授权"),"dashboard distinguishes approval");
             rounds[0]=new Round{State=Signal.Offline};rounds[1]=new Round{State=Signal.Idle};RefreshHome();
             check(cards[0].Text.Contains("未找到窗口") && cards[1].Text.Contains("空闲"),"missing window differs from idle");
+            var h=(IntPtr)7;var signals=new Signals(false);
+            rounds[0].Update(signals.Result(h,false),0);RefreshHome();
+            check(cards[0].Text.Contains("正在识别") && !cards[0].Text.Contains("请还原"),"no restore advice for an ordinary unknown sample");
+            rounds[0].Update(signals.Result(h,true),1000);RefreshHome();
+            check(cards[0].Text.Contains("最小化，暂无信号") && cards[0].Text.Contains("请还原窗口") && brand.Text.Contains("请还原"),"missing minimized controls explain how to resume monitoring");
+            signals.Add("停止生成",true);rounds[0].Update(signals.Result(h,true),2000);RefreshHome();
+            check(cards[0].Text.Contains("工作中") && !cards[0].Text.Contains("请还原"),"a minimized window with usable controls is still monitored");
+            var missing=new Signals(false).Result(h,true);
+            rounds[0].Update(missing,3000);RefreshHome();
+            check(cards[0].Text.Contains("重试中") && !rounds[0].Notify,"brief minimized signal loss keeps the recovery grace period");
+            rounds[0].Update(missing,9000);RefreshHome();
+            check(cards[0].Text.Contains("请还原窗口") && !rounds[0].Notify,"sustained minimized signal loss is not completion");
+            rounds[0].Update(new Reading(Signal.Idle,"发送",h),10000);RefreshHome();
+            check(!rounds[0].Notify && !cards[0].Text.Contains("请还原") && !brand.Text.Contains("请还原"),"restored idle clears advice without a false completion");
             about.PerformClick();check(page==Page.About && notices.Text.Contains("The MIT License") && badge.Image!=null && appName.Text.Contains(VersionName),"about, icon and embedded licenses");back.PerformClick();
             settingsButton.PerformClick();
             check(page==Page.Settings && test.Visible && !phone.Visible && !events.Visible && !always && awayLimit==90 && muteShort.Checked && minTime==30,"settings opened with original defaults");
+            check(!desktop.Checked && desktop.Enabled && desktop.Visible,"desktop finish opt-in defaults to off");
+            desktop.Checked=true;
+            check(rules.Desktop && ReminderSettings.Load(reminderFile).Desktop,"desktop opt-in persists immediately");
+            rounds[0]=new Round();rounds[1]=new Round{State=Signal.Idle};
+            string original=Apps[0];
+            try{
+                Apps[0]="本机测试（模拟任务）";
+                for(int n=0;n<=18;n++)ApplyReading(0,new Reading(n<15?Signal.Busy:Signal.Idle,"test",(IntPtr)7),n*2000,new Activity((uint)n,1),false,n*2000);
+            }finally{Apps[0]=original;}
+            int alerts=0;
+            foreach(var entry in events.Items)if(entry.ToString().Contains("本机测试（模拟任务） · 已请求本机提醒：已恢复空闲，请查看结果 · 00:00:30"))alerts++;
+            check(alerts==1 && !mergeTimer.Enabled,"offline desktop pipeline requests exactly one local notification for a 30 s background task");
             away.Value=155;limit.Value=44;any.Checked=true;muteShort.Checked=false;
-            check(always && !away.Enabled && !limit.Enabled && awayLimit==155 && minTime==44,"notification rules follow edits");
+            check(always && !desktop.Enabled && !away.Enabled && !limit.Enabled && awayLimit==155 && minTime==44,"phone override wins without losing the desktop preference");
             back.PerformClick();settingsButton.PerformClick();
             check(!muteShort.Checked && any.Checked && away.Value==155 && limit.Value==44,"rules survive navigation");
             check(merge.Checked && !repeat.Checked && !minutes.Enabled && minutes.Value==5,"merge default on, repeat opt-in");
@@ -63,6 +101,11 @@ namespace PawPing {
                 toggle.PerformClick();
                 check(lan!=null && System.Net.IPAddress.IsLoopback(lan.Address) && stage==PhoneStage.Scan && qr.Visible && qr.Image!=null,"embedded QR rendered for isolated listener");
                 check(!profile.Exists,"no credentials saved before authentication");
+                TestPowerMessage(4);
+                check(suspended && page==Page.Home && qr.Image==null && !mergeTimer.Enabled,"suspend hides a visible pairing code");
+                TestPowerMessage(18);var resumed=rounds[0];TestPowerMessage(7);
+                check(!suspended && !paused && rounds[0]==resumed && page==Page.Home && qr.Image==null,"automatic and manual resume reset once and never redisplay a QR");
+                phone.PerformClick();
                 back.PerformClick();check(page==Page.Home && qr.Image==null && lan!=null,"back clears QR but leaves chosen pairing open");
                 phone.PerformClick();check(qr.Image!=null && stage==PhoneStage.Scan,"reopening guide restores pending QR");
                 Hide();check(page==Page.Home && qr.Image==null,"hiding panel clears QR");Show();
@@ -80,6 +123,51 @@ namespace PawPing {
                 check(stage==PhoneStage.Retry && linkStatus.Text.Contains("未恢复") && profile.Exists,"retry shows failure and preserves saved profile");
             }finally{profile.Forget();}
             back.PerformClick();
+        }
+        // Opt-in hardware test: use native DPI messages, never move the cursor or change display settings.
+        internal static void CheckScreens(string folder,Action<bool,string> check){
+            var screens=Screen.AllScreens;
+            if(screens.Length<2){Console.WriteLine("SKIP cross-monitor checks: only one screen");return;}
+            string path=Path.Combine(folder,"desktop.ini");
+            var prefs=new DesktopSettings();
+            using(var panel=new Probe(folder))
+            using(var cat=new Companion(delegate{},delegate{},null,prefs,()=>prefs.Save(path))){
+                panel.Show();
+                cat.RestorePosition(screens[0],96);cat.Show();
+                // Return to the starting screen so the last transition is also exercised.
+                for(int i=0;i<=screens.Length;i++){
+                    var screen=screens[i%screens.Length];var area=screen.WorkingArea;
+                    panel.Location=new Point(area.Left+12,area.Top+12);
+                    cat.Location=new Point(area.Left+area.Width/3,area.Top+area.Height/3);
+                    Application.DoEvents();
+                    int d=GetDpiForWindow(panel.Handle);
+                    string label=screen.DeviceName+" "+d+" DPI";
+                    check(d>0 && d==panel.dpi && Screen.FromHandle(panel.Handle).DeviceName==screen.DeviceName && area.Contains(panel.Bounds),
+                        label+" panel bounds and scale "+panel.Bounds);
+                    var originalFont=panel.pause.Font;
+                    for(int pass=0;pass<10;pass++){
+                        panel.Fit(d,area,panel.Bounds);
+                        panel.Navigate(pass%2==0?Page.Settings:Page.Home);
+                        panel.Refresh();
+                    }
+                    check(ReferenceEquals(panel.pause.Font,originalFont) && panel.pause.Font.GetHeight(d)>0 && panel.Visible,
+                        label+" ten same-DPI refits and page redraws retain usable fonts");
+                    check(GetDpiForWindow(cat.Handle)==d && area.Contains(cat.Bounds) && cat.Size==Companion.Place(area.Location,d,area,prefs.Percent).Size,
+                        label+" moved pet "+cat.Bounds);
+                    cat.DockCorner(screen);
+                    foreach(int percent in DesktopSettings.Sizes){
+                        cat.ResizePet(percent);
+                        var saved=DesktopSettings.Load(path);
+                        using(var reopened=new Companion(delegate{},delegate{},null,saved,delegate{})){
+                            reopened.RestorePosition(screens[(i+1)%screens.Length],96);reopened.Show();
+                            Application.DoEvents();
+                            check(saved.Display==screen.DeviceName && saved.Percent==percent && area.Contains(cat.Bounds)
+                                && cat.Size==Companion.Place(area.Location,d,area,percent).Size && reopened.Bounds==cat.Bounds
+                                && GetDpiForWindow(reopened.Handle)==d,label+" pet "+percent+"% saved "+cat.Bounds+" restored "+reopened.Bounds);
+                        }
+                    }
+                }
+            }
         }
         internal static void ExamplePanels(string folder){
             Directory.CreateDirectory(folder);
@@ -119,6 +207,8 @@ namespace PawPing {
                 example("10:16:34","Cherry Studio","等待回答",2);render("history");
                 f.page=Page.Home;f.rounds[1]=new Round{State=Signal.Idle};f.RefreshHome();
                 f.ShowPhone(PhoneStage.Start,0);f.ClientSize=new Size(f.Px(375),f.Px(400));render("narrow");
+                f.page=Page.Home;f.rounds[0].Update(new Signals(false).Result((IntPtr)7,true),0);
+                f.rounds[1]=new Round{State=Signal.Idle};f.RefreshHome();render("minimized");
                 f.tray.Dispose();
             }
         }
@@ -176,7 +266,11 @@ namespace PawPing {
             string prefs=Path.Combine(folder,"reminders.ini");
             var rules=ReminderSettings.Load(prefs);
             Assert(!File.Exists(prefs) && !rules.Always && !rules.Repeat && rules.Merge && rules.FilterShort,"no preference writes on first load");
-            foreach(string broken in new[]{"",new string('X',2049),"PawPing reminders:1\n0\n5\n5\nTrue\nFalse\nFalse\nTrue",
+            const string oldRules="PawPing reminders:1\n75\n18\n9\nFalse\nFalse\nFalse\nTrue";
+            File.WriteAllText(prefs,oldRules);rules=ReminderSettings.Load(prefs);
+            Assert(rules.AwaySeconds==75 && rules.MinimumSeconds==18 && rules.RepeatMinutes==9 && rules.Repeat && !rules.Merge && !rules.FilterShort
+                && !rules.Desktop && File.ReadAllText(prefs)==oldRules,"read v1 reminder settings without rewriting or enabling desktop alerts");
+            foreach(string broken in new[]{"",new string('X',2049),"PawPing reminders:2\n75\n18\n9\nFalse\nFalse\nFalse\nTrue\ninvalid","PawPing reminders:1\n0\n5\n5\nTrue\nFalse\nFalse\nTrue",
                 "PawPing reminders:1\n90\n34\n61\nTrue\nTrue\nFalse\nTrue","PawPing reminders:2\n155\n44\n7\nTrue\nFalse\nFalse\nTrue"}){
                 File.WriteAllText(prefs,broken);rules=ReminderSettings.Load(prefs);
                 if(rules.Always || rules.Repeat || !rules.Merge || !rules.FilterShort || rules.AwaySeconds!=90 || rules.MinimumSeconds!=30)throw new Exception("unsafe reminder defaults");
@@ -278,7 +372,7 @@ namespace PawPing {
                         var pet=(Companion)typeof(Probe).GetField("pet",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(probe);
                         var menu=pet.ContextMenuStrip.Items;
                         var boxes=probe.Controls;
-                        Assert(((CheckBox)boxes.Find("AlwaysSend",true)[0]).Checked && !((CheckBox)boxes.Find("FilterShort",true)[0]).Checked &&
+                        Assert(((CheckBox)boxes.Find("DesktopFinish",true)[0]).Checked && ((CheckBox)boxes.Find("AlwaysSend",true)[0]).Checked && !((CheckBox)boxes.Find("FilterShort",true)[0]).Checked &&
                             !((CheckBox)boxes.Find("MergeFinishes",true)[0]).Checked && ((CheckBox)boxes.Find("RepeatOnce",true)[0]).Checked &&
                             ((NumericUpDown)boxes.Find("RepeatMinutes",true)[0]).Value==7 && ((NumericUpDown)boxes.Find("AwaySeconds",true)[0]).Value==155 &&
                             ((NumericUpDown)boxes.Find("ShortSeconds",true)[0]).Value==44,"all reminder controls restored after reopening");
@@ -410,7 +504,20 @@ namespace PawPing {
             }
         }
         [STAThread] static int Main(string[] args){
+            // Surface native callback failures on stderr instead of hanging unattended on a modal dialog.
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            try{return Run(args);}catch(Exception ex){Console.Error.WriteLine("FAIL "+ex);return 1;}
+        }
+        static int Run(string[] args){
             Probe.UseEmbeddedQr();
+            if(args.Length==1 && args[0]=="--screens"){
+                Application.EnableVisualStyles();
+                string sandbox=Path.Combine(Path.GetTempPath(),"PawPing Screens "+Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(sandbox);
+                try{Probe.CheckScreens(sandbox,Assert);return 0;}
+                catch(Exception ex){Console.WriteLine("FAIL "+ex.Message);return 1;}
+                finally{Directory.Delete(sandbox,true);}
+            }
             if(args.Length==1 && args[0]=="--cost"){Application.EnableVisualStyles();return AnimationCost();}
             if(args.Length==2 && args[0]=="--panels"){Application.EnableVisualStyles();Probe.ExamplePanels(args[1]);return 0;}
             if(args.Length==2 && args[0]=="--sizes"){SizePreview(args[1]);return 0;}

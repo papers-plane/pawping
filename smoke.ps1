@@ -1,4 +1,5 @@
-﻿param([ValidateSet('Monitoring','Paused')][string]$Measure)
+﻿param([ValidateSet('Monitoring','Paused')][string]$Measure,
+      [ValidateRange(10,3600)][int]$Samples=30)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type @'
@@ -41,8 +42,11 @@ public static class LocalTest {
     }
 }
 '@
-$exe=Join-Path $PSScriptRoot 'bin\PawPing-0.12.0.exe'
-if(Get-Process -Name 'PawPing-0.12.0' -ErrorAction SilentlyContinue){throw 'Close the existing instance before this test'}
+$exe=Join-Path $PSScriptRoot 'bin\PawPing-1.0.0-rc.1.exe'
+$existing=$null
+if([Threading.EventWaitHandle]::TryOpenExisting(('Local\PawPing.Open.'+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value),[ref]$existing)){
+  $existing.Dispose();throw 'Close the existing instance before this test'
+}
 $p=Start-Process $exe -ArgumentList '--panel','--no-restore' -WindowStyle Normal -PassThru
 try {
   [void]$p.WaitForInputIdle(5000)
@@ -80,13 +84,16 @@ try {
     Start-Sleep -Seconds 3
     if([LocalTest]::IsWindowVisible($handle)){throw 'Panel was not hidden'}
     $p.Refresh();$cpu=$p.TotalProcessorTime;$watch=[Diagnostics.Stopwatch]::StartNew()
-    $samples=for($i=0;$i -lt 30;$i++) {
+    $sampleCount=$Samples
+    $handlesStart=$p.HandleCount
+    $samples=for($i=0;$i -lt $sampleCount;$i++) {
       Start-Sleep -Milliseconds 1000
       $p.Refresh()
       if($p.HasExited -or [LocalTest]::IsWindowVisible($handle)){throw 'Interrupted measurement'}
       [PSCustomObject]@{Resident=$p.WorkingSet64/1MB;Private=$p.PrivateMemorySize64/1MB}
     }
     $ms=$watch.Elapsed.TotalMilliseconds;$used=($p.TotalProcessorTime-$cpu).TotalMilliseconds
+    'Samples={0}, handles={1} -> {2}' -f $sampleCount,$handlesStart,$p.HandleCount
     $ws=$samples | Measure-Object -Property Resident -Average -Maximum
     $privateBytes=$samples | Measure-Object -Property Private -Average
     '{0}: {1:F1}s, CPU_ms={2:F1}, total_CPU={3:F3}% on {4} logical CPUs, working_set_avg={5:F1} MiB, sampled_max={6:F1} MiB, private_avg={7:F1} MiB' -f $state,($ms/1000),$used,(100*$used/$ms/[Environment]::ProcessorCount),[Environment]::ProcessorCount,$ws.Average,$ws.Maximum,$privateBytes.Average

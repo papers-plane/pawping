@@ -160,11 +160,21 @@ namespace PawPing {
                 try{if(!exiting)BeginInvoke(new Action(delegate{if(instance==lan)Status(msg);}));}
                 catch(InvalidOperationException){}
             },remember?profile:null);
-            lan=instance;restoreOnChange=remember;Status(address==null?"已恢复配对，等待手机":"等待手机扫码");
+            lan=instance;restoreOnChange=remember;networkTimer.Stop();retryIndex=0;
+            Status(address==null?"已恢复配对，等待手机":"等待手机扫码");
         }
         internal void RestorePair(){
-            if(!profile.Exists)return;
-            try{StartLan(null,true);}catch(Exception){Status("配对未恢复，请检查原网卡、地址或端口");}
+            if(!profile.Exists || lan!=null || suspended || exiting)return;
+            networkTimer.Stop();
+            try{StartLan(null,true);}
+            catch(Exception ex){
+                bool temporary=ex is SocketException || ex is System.Net.NetworkInformation.NetworkInformationException
+                    || (ex is IOException && !(ex is EndOfStreamException));
+                if(temporary && restoreOnChange && retryIndex<RetryDelays.Length){
+                    networkTimer.Interval=RetryDelays[retryIndex++];networkTimer.Start();
+                    Status("原网络暂不可用，"+(networkTimer.Interval/1000)+" 秒后重试原地址");
+                }else Status("配对未恢复，请检查原网卡、地址或端口");
+            }
         }
         internal static Bitmap PairBitmap(string value){
             using(var gen=new QRCoder.QRCodeGenerator())using(var data=gen.CreateQrCode(value,QRCoder.QRCodeGenerator.ECCLevel.M))using(var qr=new QRCoder.QRCode(data))return qr.GetGraphic(8);

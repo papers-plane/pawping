@@ -12,8 +12,9 @@ using Timer=System.Windows.Forms.Timer;
 [assembly:AssemblyTitle("PawPing")]
 [assembly:AssemblyProduct("PawPing")]
 [assembly:AssemblyDescription("桌面伙伴 · AI 工作提醒")]
-[assembly:AssemblyVersion("0.12.0.0")]
-[assembly:AssemblyFileVersion("0.12.0.0")]
+[assembly:AssemblyVersion("1.0.0.0")]
+[assembly:AssemblyFileVersion("1.0.0.0")]
+[assembly:AssemblyInformationalVersion("1.0.0-rc.1")]
 
 namespace PawPing {
     // All bookkeeping runs on the UI thread. Only the potentially blocking UIA read runs on an MTA worker.
@@ -72,13 +73,16 @@ namespace PawPing {
     }
 
     partial class Probe {
-        static readonly string VersionName=typeof(Probe).Assembly.GetName().Version.ToString(3);
+        static readonly string VersionName=typeof(Probe).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion;
         readonly Sampler[] samplers=new Sampler[2];
         readonly Timer networkTimer=new Timer();
         bool restoreOnChange,watchingNetwork;
+        // Wi-Fi/DHCP may not be ready yet even after the last address-change broadcast.
+        static readonly int[] RetryDelays={5000,15000,30000,60000};
+        int retryIndex;
         void StartMonitoring(bool restore){
             restoreOnChange=restore && profile.Exists;
-            networkTimer.Tick+=delegate{networkTimer.Stop();CheckNetwork();};
+            networkTimer.Tick+=delegate{CheckNetwork();};
             try{NetworkChange.NetworkAddressChanged+=AddressChanged;watchingNetwork=true;}
             catch(NetworkInformationException){Log("无法订阅网络变化，请手动检查手机连接");}
             if(restoreOnChange)RestorePair();
@@ -96,8 +100,13 @@ namespace PawPing {
             try{if(!exiting)BeginInvoke(new Action(delegate{if(!exiting)ScheduleCheck(1200);}));}
             catch(InvalidOperationException){}
         }
-        void ScheduleCheck(int ms){networkTimer.Stop();networkTimer.Interval=ms;networkTimer.Start();}
+        void ScheduleCheck(int ms){
+            networkTimer.Stop();retryIndex=0;
+            if(exiting || suspended || (lan==null && !restoreOnChange))return;
+            networkTimer.Interval=ms;networkTimer.Start();
+        }
         void CheckNetwork(){
+            networkTimer.Stop();
             if(exiting || suspended)return;
             if(lan!=null && !lan.OriginalNetwork())DetachNetwork();
             if(lan==null && restoreOnChange && profile.Exists)RestorePair();

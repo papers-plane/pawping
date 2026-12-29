@@ -51,8 +51,22 @@ namespace PawPing {
                     if(!server.OriginalNetwork())throw new Exception("missing loopback adapter");
                     f.DetachNetwork();
                     if(f.lan!=null || !f.restoreOnChange)throw new Exception("original listener not detached");
+                    // Hold the exact loopback port during simulated wake. Do not alter Windows networking.
+                    var busy=new TcpListener(IPAddress.Loopback,int.Parse(server.Pair.Split('|')[2]));
+                    try{
+                        busy.Start();
+                        foreach(int delay in new[]{5000,15000,30000,60000}){
+                            f.CheckNetwork();
+                            if(f.lan!=null || !f.networkTimer.Enabled || f.networkTimer.Interval!=delay)throw new Exception("missing bounded retry");
+                        }
+                        f.CheckNetwork();
+                        if(f.networkTimer.Enabled || f.lan!=null)throw new Exception("retry budget not exhausted");
+                        f.PowerChanged(true);f.PowerChanged(false);f.CheckNetwork();
+                        if(!f.networkTimer.Enabled || f.networkTimer.Interval!=5000)throw new Exception("resume did not reset retry budget");
+                    }finally{busy.Stop();}
                     f.CheckNetwork();
-                    if(f.lan==null || !f.lan.Paired || server.Pair!=f.lan.Pair)throw new Exception("expected original loopback binding");
+                    if(f.lan==null || !f.lan.Paired || server.Pair!=f.lan.Pair || f.networkTimer.Enabled)throw new Exception("expected original loopback binding");
+                    Console.WriteLine("PASS port busy: bounded backoff, reset on wake, reuse original port only");
                     f.RevokePair();f.CheckNetwork();
                     if(f.lan!=null || f.restoreOnChange || f.profile.Exists)throw new Exception("revoked profile reopened");
                     Console.WriteLine("PASS simulated network loss, exact address and port restored, no reopen after revocation");

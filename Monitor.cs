@@ -11,6 +11,7 @@ namespace PawPing {
         public Signal State;
         public readonly Prompt Request;
         public string Hint;
+        public bool MinimizedWithoutSignal;
         public IntPtr Window;
         public uint ProcessId;
         public string Selection;
@@ -25,8 +26,10 @@ namespace PawPing {
         public long Elapsed;
         public bool Notify;
         public bool WaitingNotice;
+        public bool NeedsRestore {get;private set;}
         long start = -1, quiet = -1, last = -1;
         IntPtr window;
+        public bool IsForeground(IntPtr handle){return handle!=IntPtr.Zero && window==handle;}
         uint processId;
         public Prompt Request {get;private set;}
         Delivery queued,repeat;
@@ -62,7 +65,7 @@ namespace PawPing {
 
 
         public void Update(Reading r, long now) {
-            Notify = WaitingNotice = false;
+            Notify = WaitingNotice = NeedsRestore = false;
             Switched = Discontinuous = false;
             bool changedProcess=processId!=r.ProcessId;
             bool sameWindow = !changedProcess && window!=IntPtr.Zero && window==r.Window && now-last<=12000;
@@ -92,6 +95,7 @@ namespace PawPing {
             if(now-last>3500)idleSamples=0;
             last = now; window = r.Window;processId=r.ProcessId;
             State = r.State;
+            NeedsRestore = State==Signal.Unknown && r.MinimizedWithoutSignal;
             if (State == Signal.Busy || State == Signal.Waiting) {
                 quiet = -1;
                 if (start < 0) start = now;
@@ -147,7 +151,7 @@ namespace PawPing {
             if(busy!=null && idle!=null)return new Reading(Signal.Unknown,"控件信号冲突",h);
             if(busy!=null)return new Reading(Signal.Busy,busy,h);
             if(idle!=null)return new Reading(Signal.Idle,idle,h);
-            return new Reading(Signal.Unknown,minimized?"最小化 · 无信号":dictation?"输入区未就绪":"等待可识别控件",h);
+            return new Reading(Signal.Unknown,minimized?"最小化 · 无信号":dictation?"输入区未就绪":"等待可识别控件",h){MinimizedWithoutSignal=minimized};
         }
     }
     static class Sensor {

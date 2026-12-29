@@ -34,6 +34,7 @@ namespace PawPing {
             awayLabel=new Label{Text="键鼠空闲多久算离开（秒）"},
             rulesNote=new Label{Text="设置自动保存在本机。授权和提问不合并、不过滤。"},testNote=new Label();
         readonly CheckBox any=new CheckBox{Text="在电脑前也推送到手机"},
+            desktop=new CheckBox{Name="DesktopFinish",Text="在电脑前也弹出后台任务结束通知"},
             merge=new CheckBox{Text="合并 5 秒内的两条结束提醒"},
             repeat=new CheckBox{Text="仍需授权或回答时，再提醒一次"};
         readonly Label repeatLabel=new Label{Text="再次提醒间隔（分钟）"};
@@ -45,7 +46,7 @@ namespace PawPing {
             return ((long)span.TotalHours).ToString("00")+":"+span.Minutes.ToString("00")+":"+span.Seconds.ToString("00");
         }
         void RefreshHome(){
-            int workers=0,requests=0,unreadable=0;bool question=false;
+            int workers=0,requests=0,unreadable=0;bool question=false,needsRestore=false;
             for(int i=0;i<rounds.Length;i++){
                 var r=rounds[i];var state=r.State;
                 string label=paused?"已暂停":Names[(int)state];Color color=Paper.Muted;
@@ -58,27 +59,33 @@ namespace PawPing {
                     case Signal.Recovering:case Signal.Ending:
                         label=state==Signal.Recovering?"信号中断，重试中":"正在确认结束";color=Paper.Amber;break;
                     case Signal.Offline:label="未找到窗口";unreadable++;break;
-                    case Signal.Unknown:label="正在识别";unreadable++;break;
+                    case Signal.Unknown:
+                        unreadable++;label="正在识别";
+                        if(r.NeedsRestore){needsRestore=true;label="最小化，暂无信号";color=Paper.Amber;}
+                        break;
                 }
                 bool timed=!paused && (active || r.Elapsed>0);
-                cards[i].Present(Apps[i],label,color,timed?Duration(r.Elapsed):"--:--:--",timed?(active?"本轮用时":"上轮用时"):"");
+                string caption=timed?(active?"本轮用时":"上轮用时"):!paused && r.NeedsRestore?"请还原窗口":"";
+                cards[i].Present(Apps[i],label,color,timed?Duration(r.Elapsed):"--:--:--",caption);
             }
             string summary=paused?"监控已暂停":requests>1?"两边都在等你":requests==1?(question?"有问题等你回答":"有操作等你授权"):
-                workers==2?"两个 AI 都在工作":workers==1?"一个 AI 正在工作":unreadable==2?"等待识别 AI 窗口":
+                workers==2?"两个 AI 都在工作":workers==1?"一个 AI 正在工作":
                 rounds[0].State==Signal.Ending || rounds[1].State==Signal.Ending?"正在确认结束":
-                rounds[0].State==Signal.Recovering || rounds[1].State==Signal.Recovering?"正在重新检测":"暂时没有新任务";
+                rounds[0].State==Signal.Recovering || rounds[1].State==Signal.Recovering?"正在重新检测":
+                needsRestore?"请还原 AI 窗口":unreadable==2?"等待识别 AI 窗口":"暂时没有新任务";
             bool parallel;
             brand.Present("PawPing",summary,requests>0?Paper.Amber:Paper.Muted,"","",PetMotion.Resolve(rounds,paused,out parallel));
             footer.Text=paused?"监控已暂停":"只读监控";
             pause.Symbol=paused?Mark.Resume:Mark.Pause;
         }
         void EnableRules(){
-            away.Enabled=awayLabel.Enabled=!any.Checked;
+            away.Enabled=awayLabel.Enabled=desktop.Enabled=!any.Checked;
             limit.Enabled=muteShort.Checked;
             minutes.Enabled=repeatLabel.Enabled=repeat.Checked;
         }
         void ChangeRules(object sender,EventArgs args){
-            if(sender==any || sender==away || sender==muteShort || sender==limit)ClearCompletions();
+            if(sender==any || sender==away || sender==desktop || sender==muteShort || sender==limit)ClearCompletions();
+            rules.Desktop=desktop.Checked;
             if(sender==any || sender==away)foreach(var t in rounds)t.CancelQueued();
             if(sender==repeat || sender==minutes)foreach(var t in rounds)t.CancelRepeat();
             rules.Always=any.Checked;rules.FilterShort=muteShort.Checked;rules.Merge=merge.Checked;rules.Repeat=repeat.Checked;
@@ -105,14 +112,14 @@ namespace PawPing {
             sheet.Paint+=delegate(object sender,PaintEventArgs e){
                 int w=(int)Math.Round(sheet.Width*96.0/dpi),pad=w<460?14:24;
                 if(page==Page.Settings){
-                    Paper.Box(e.Graphics,new Rectangle(Px(pad),Px(65),sheet.Width-2*Px(pad),Px(173)),Px(14),Color.White,Paper.Line);
-                    Paper.Box(e.Graphics,new Rectangle(Px(pad),Px(247),sheet.Width-2*Px(pad),Px(110)),Px(14),Color.White,Paper.Line);
+                    Paper.Box(e.Graphics,new Rectangle(Px(pad),Px(62),sheet.Width-2*Px(pad),Px(157)),Px(14),Color.White,Paper.Line);
+                    Paper.Box(e.Graphics,new Rectangle(Px(pad),Px(227),sheet.Width-2*Px(pad),Px(136)),Px(14),Color.White,Paper.Line);
                 }else if(page==Page.Phone && stage==PhoneStage.Start){
                     Paper.Box(e.Graphics,new Rectangle(Px(pad),Px(68),sheet.Width-2*Px(pad),Px(205)),Px(14),Color.White,Paper.Line);
                     Paper.Box(e.Graphics,new Rectangle(Px(pad),Px(284),sheet.Width-2*Px(pad),Px(107)),Px(14),Paper.Mint,Color.Transparent);
                 }
             };
-            foreach(var c in new Control[]{ruleTitle,shortTitle,any,awayLabel,repeatLabel,muteShort,merge,repeat})c.BackColor=Color.White;
+            foreach(var c in new Control[]{ruleTitle,shortTitle,any,awayLabel,repeatLabel,muteShort,merge,repeat,desktop})c.BackColor=Color.White;
             phone.BackColor=Paper.Mint;
             pause.Name="PauseButton";test.Name="TestButton";phone.Name="PhoneButton";
             settingsButton.Name="SettingsButton";history.Name="HistoryButton";back.Name="BackButton";
@@ -126,15 +133,15 @@ namespace PawPing {
             minutes.Name="RepeatMinutes";repeat.Name="RepeatOnce";merge.Name="MergeFinishes";
             away.AccessibleName=awayLabel.Text;limit.AccessibleName="最短任务时长（秒）";minutes.AccessibleName=repeatLabel.Text;
             away.Value=awayLimit;limit.Value=minTime;minutes.Value=rules.RepeatMinutes;
-            any.Checked=always;muteShort.Checked=rules.FilterShort;merge.Checked=rules.Merge;repeat.Checked=rules.Repeat;
+            any.Checked=always;muteShort.Checked=rules.FilterShort;merge.Checked=rules.Merge;repeat.Checked=rules.Repeat;desktop.Checked=rules.Desktop;
             EnableRules();
-            foreach(var box in new[]{any,muteShort,merge,repeat})box.CheckedChanged+=ChangeRules;
+            foreach(var box in new[]{any,muteShort,merge,repeat,desktop})box.CheckedChanged+=ChangeRules;
             foreach(var number in new[]{away,limit,minutes})number.ValueChanged+=ChangeRules;
             testNote.Text="由 Windows 决定如何展示";
             SetupPhone();RefreshHome();
             mobile.Controls.Add(phone);
             sheet.Controls.AddRange(new Control[]{brand,pause,cards[0],cards[1],mobile,settingsButton,history,footer,about,badge,appName,aboutNote,credits,notices,back,title,
-                events,diagnosis,presence,historyNote,ruleTitle,shortTitle,awayLabel,repeatLabel,away,limit,any,muteShort,merge,repeat,minutes,rulesNote,test,testNote,
+                events,diagnosis,presence,historyNote,ruleTitle,shortTitle,awayLabel,repeatLabel,away,limit,any,muteShort,merge,repeat,desktop,minutes,rulesNote,test,testNote,
                 ips,remember,stepTitle,stepHelp,pairHint,linkStatus,qr,toggle,retry,send});
             foreach(Control c in sheet.Controls)c.Visible=false;
             ClientSizeChanged+=delegate {Arrange();};
@@ -187,13 +194,14 @@ namespace PawPing {
                     Put(back,pad,16,82,36);Put(title,pad+86,14,inner-172,40);
                     if(page==Page.Settings){
                         int left=pad+16,bw=inner-32;
-                        Put(ruleTitle,left,73,bw,24);Put(any,left,98,bw,28);
-                        Put(awayLabel,left,128,bw-94,30);Put(away,w-left-84,129,84,30);
-                        Put(repeat,left,163,bw,28);
-                        Put(repeatLabel,left,194,bw-94,30);Put(minutes,w-left-84,195,84,30);
-                        Put(shortTitle,left,255,bw,24);Put(muteShort,left,282,bw-94,30);Put(limit,w-left-84,283,84,30);
-                        Put(merge,left,317,bw,28);
-                        Put(rulesNote,pad,359,inner,42);Put(test,pad,h-62,124,40);Put(testNote,pad+138,h-66,inner-138,48);
+                        Put(ruleTitle,left,68,bw,24);Put(any,left,92,bw,26);
+                        Put(awayLabel,left,119,bw-94,28);Put(away,w-left-84,120,84,28);
+                        Put(repeat,left,151,bw,26);
+                        Put(repeatLabel,left,178,bw-94,28);Put(minutes,w-left-84,179,84,28);
+                        Put(shortTitle,left,234,bw,24);Put(desktop,left,259,bw,26);
+                        Put(muteShort,left,287,bw-94,28);Put(limit,w-left-84,288,84,28);
+                        Put(merge,left,321,bw,28);
+                        Put(rulesNote,pad,365,inner,36);Put(test,pad,h-62,124,40);Put(testNote,pad+138,h-66,inner-138,48);
                     }else if(page==Page.History){
                         Put(presence,pad,68,inner,28);Put(diagnosis,pad,99,inner,52);
                         Put(events,pad,158,inner,h-222);Put(historyNote,pad,h-58,inner,48);
@@ -235,8 +243,11 @@ namespace PawPing {
             }
             return count;
         }
-        void Fit(int d,Rectangle area,Rectangle proposed){
-            ready=false; dpi=d;
+        void SetPanelFonts(int d){
+            // WinForms may retain the old reference when assigned an equal Font.
+            // On a same-DPI refit that reference must remain usable for the next paint.
+            if(ui!=null && dpi==d)return;
+            dpi=d;
             var old=new[]{ui,strong,small,large};
             Font=ui=new Font("Microsoft YaHei UI",14f*dpi/96,GraphicsUnit.Pixel);
             strong=new Font(ui,FontStyle.Bold);small=new Font(ui.FontFamily,13f*dpi/96,GraphicsUnit.Pixel);
@@ -246,6 +257,9 @@ namespace PawPing {
             foreach(var c in new[]{rulesNote,historyNote,footer,testNote,awayLabel,repeatLabel,ruleTitle,shortTitle,presence,diagnosis,stepTitle,stepHelp,pairHint,linkStatus})c.TextAlign=ContentAlignment.MiddleLeft;
             footer.TextAlign=ContentAlignment.MiddleRight;events.Font=small;
             foreach(var font in old)if(font!=null)font.Dispose();
+        }
+        void Fit(int d,Rectangle area,Rectangle proposed){
+            ready=false;SetPanelFonts(d);
             MinimumSize=Size.Empty;
             Size min=SizeFromClientSize(new Size(Px(375),Px(400)));
             MinimumSize=new Size(Math.Min(area.Width,min.Width),Math.Min(area.Height,min.Height));
