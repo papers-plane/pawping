@@ -4,13 +4,36 @@ const fs=require('fs'),os=require('os'),path=require('path'),cp=require('child_p
 const assert=require('assert'),net=require('net'),readline=require('readline');
 const [jdk,tools,android,core,adb,serial,qr]=process.argv.slice(2);
 const run=(cmd,...args)=>cp.execFileSync(cmd,args,{encoding:'utf8',timeout:90000,stdio:'pipe'}).trim();
+const root=path.dirname(__dirname);
+function compileHost(output,dll){
+    if(!dll || !fs.existsSync(dll))throw Error('Specify QRCoder.dll or set QR_DLL');
+    const fx=path.join(process.env.WINDIR,'Microsoft.NET/Framework64/v4.0.30319');
+    cp.execFileSync(path.join(fx,'csc.exe'),['/nologo','/platform:x64','/codepage:65001','/main:PawPing.PairTest','/out:'+output,
+        ...['UIAutomationClient','UIAutomationTypes','WindowsBase'].map(x=>'/r:'+path.join(fx,'WPF',x+'.dll')),
+        '/r:System.Security.dll','/r:'+path.resolve(dll),'/resource:'+path.resolve(dll)+',QRCoder.dll',
+        '@WindowsSources.rsp','PairTest.cs'],{cwd:root,stdio:'inherit',timeout:90000});
+}
+// node android/pair-check.js --compile-only [QRCoder.dll]  (no ADB, phone, JDK, signing or listener)
+if(jdk==='--compile-only'){
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pawping-compile-'));
+    try{compileHost(path.join(dir,'PairTest.exe'),tools || process.env.QR_DLL);console.log('PASS PairTest.exe compiled from WindowsSources.rsp (no ADB)');}
+    finally{fs.rmSync(dir,{recursive:true,force:true});}
+    process.exit(0);
+}
+// node android/pair-check.js --loopback <JDK> <ZXing core.jar> [QRCoder.dll]
+if(jdk==='--loopback'){
+    require('./tests/loopback')(compileHost,tools,android,core || process.env.QR_DLL)
+        .catch(error=>{console.error(error.message);process.exitCode=1;});
+    return;
+}
 const device=(...args)=>run(adb,'-s',serial,...args);
 const shell=(...args)=>device('shell',...args);
 assert(/^emulator-\d+$/.test(serial));
 assert.strictEqual(shell('getprop','ro.kernel.qemu'),'1');
 assert.strictEqual(device('emu','avd','name').split(/\r*\n/)[0],'PawPingTest');
 assert.strictEqual(shell('settings','get','global','zen_mode'),'0');
-const root=path.dirname(__dirname),apk=path.join(root,'bin/PawPing-0.13.0-local.apk');
+const version=fs.readFileSync(path.join(__dirname,'AndroidManifest.xml'),'utf8').match(/android:versionName="([\d.]+)"/)[1];
+const apk=path.join(root,'bin/PawPing-'+version+'-local.apk');
 assert(fs.existsSync(apk));
 const stage=fs.mkdtempSync(path.join(os.tmpdir(),'pawping-test-')),src=path.join(stage,'android');
 const host=path.join(stage,'PairTest.exe'),profile=path.join(stage,'only-for-test.bin');
@@ -20,11 +43,7 @@ const legacyAt=process.argv.indexOf('--legacy-source');
 const source=legacyAt<0?__dirname:path.resolve(process.argv[legacyAt+1]);
 const second=path.join(stage,'second.bin');
 function build(){
-    const fx=path.join(process.env.WINDIR,'Microsoft.NET/Framework64/v4.0.30319');
-    run(path.join(fx,'csc.exe'),'/nologo','/platform:x64','/codepage:65001','/main:PawPing.PairTest','/out:'+host,
-        ...['UIAutomationClient','UIAutomationTypes','WindowsBase'].map(x=>'/r:'+path.join(fx,'WPF',x+'.dll')),
-        '/r:System.Security.dll','/r:'+qr,'/resource:'+qr+',QRCoder.dll',
-        ...['Runtime','Monitor','Delivery','Reminders','Program','Layout','PanelArt','PhonePanel','Lan','PairStore','Companion','DesktopSettings','PairTest'].map(x=>path.join(root,x+'.cs')));
+    compileHost(host,qr);
     for(const f of ['src','res','build.js'])fs.cpSync(path.join(source,f),path.join(src,f),{recursive:true});
     fs.copyFileSync(path.join(__dirname,'PairFixture.java'),path.join(src,'src/dev/pawping/PairFixture.java'));
     const manifest=fs.readFileSync(path.join(source,'AndroidManifest.xml'),'utf8');

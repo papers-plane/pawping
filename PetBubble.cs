@@ -12,6 +12,8 @@ namespace PawPing {
         BubbleType kind;
         Round source;
         Prompt prompt;
+        long requestId;
+        int count;
         string app;
         Action primary,secondary;
         int dpi;bool dark,below;
@@ -32,6 +34,32 @@ namespace PawPing {
         SurfacePreferences style=new SurfacePreferences();
         internal void Configure(SurfacePreferences value){style=value;dark=style.Dark;if(Visible)Render();}
         internal void Forget(Round owner){if(source==owner)Clear();}
+        // Rebuild the projection from live requests, independent of one-shot alert events.
+        // Promotion and re-enabling reminders must never invoke phone or sound dispatch.
+        internal void Sync(Round[] rounds,string[] names,bool enabled,Action view){
+            if(primary!=null && kind==BubbleType.Welcome)return;
+            int first=-1,total=0;
+            if(enabled && cat.Visible)for(int i=0;i<rounds.Length;i++){
+                if(!rounds[i].HasRequest)continue;
+                total++;
+                if(first<0 || rounds[i].RequestId<rounds[first].RequestId)first=i;
+            }
+            if(first<0){
+                if(kind==BubbleType.Waiting || kind==BubbleType.Badge)Clear();
+                return;
+            }
+            var owner=rounds[first];
+            if(source==owner && requestId==owner.RequestId){
+                if(count!=total){count=total;if(Visible)Render();}
+                return;
+            }
+            // A previously counted sibling inherits collapse. A new request replacing
+            // the sole card (e.g. a selection change) gets its own expanded bubble.
+            bool collapsed=kind==BubbleType.Badge && primary!=null && count>1;
+            Clear();kind=collapsed?BubbleType.Badge:BubbleType.Waiting;
+            source=owner;requestId=owner.RequestId;prompt=owner.Request;app=names[first];count=total;
+            primary=view;dark=style.Dark;Schedule();
+        }
         internal void Filter(bool waiting,bool done){
             if((!waiting && (kind==BubbleType.Waiting || kind==BubbleType.Badge)) || (!done && kind==BubbleType.Done))Clear();
         }
@@ -45,14 +73,28 @@ namespace PawPing {
         public void Notify(string name,Round round,Action view){
             bool wait=round.State==Signal.Waiting;
             if(primary!=null && (kind==BubbleType.Welcome || ((kind==BubbleType.Waiting || kind==BubbleType.Badge) && Current())))return;
-            Clear();kind=wait?BubbleType.Waiting:BubbleType.Done;source=round;prompt=round.Request;app=name;primary=view;dark=style.Dark;Schedule();
+            Clear();kind=wait?BubbleType.Waiting:BubbleType.Done;source=round;prompt=round.Request;requestId=round.RequestId;count=1;app=name;primary=view;dark=style.Dark;Schedule();
+        }
+        internal void UpdateDone(int mask,Round[] rounds,string[] names,bool show,Action view){
+            bool existing=primary!=null && kind==BubbleType.Done;
+            if(mask==0){if(existing)Clear();return;}
+            if(!existing && (!show || !cat.Visible || primary!=null))return;
+            int first=mask==2?1:0;
+            string title=mask==3?names[0]+"、"+names[1]:names[first];
+            if(existing && app==title && source==rounds[first] && !show)return;
+            if(!existing)Notify(title,rounds[first],view);
+            source=rounds[first];app=title;count=mask==3?2:1;
+            if(Visible){
+                Render();
+                if(show){timer.Stop();timer.Interval=style.Seconds*1000;timer.Start();}
+            }
         }
         void Schedule(){timer.Interval=300;timer.Start();}
         bool Current(){
             if(kind==BubbleType.Welcome)return true;
-            if(source==null || source.Switched)return false;
-            if(kind==BubbleType.Done)return source.State==Signal.Ended || source.State==Signal.Idle;
-            return source.Request==prompt && (source.State==Signal.Waiting || source.State==Signal.Recovering);
+            if(source==null)return false;
+            if(kind==BubbleType.Done)return !source.Discontinuous && (source.State==Signal.Ended || source.State==Signal.Idle);
+            return source.HasRequest && source.RequestId==requestId;
         }
         public void Validate(bool paused,Mood pose){
             if(primary==null || kind==BubbleType.Welcome)return;
@@ -103,7 +145,7 @@ namespace PawPing {
                 var accent=dark?Color.FromArgb(149,222,211):Color.FromArgb(17,108,101);
                 if(kind==BubbleType.Badge){
                     using(var brush=new SolidBrush(Color.FromArgb(168,80,24)))g.FillEllipse(brush,0,0,w,h);
-                    Label(g,"!",0,h/2,w,16,Color.White,true,true);
+                    Label(g,count.ToString(),0,h/2,w,16,Color.White,true,true);
                 }else{
                     using(var path=Box(.5f,.5f,w-1,h-1,18)){
                         for(int i=1;i<=7;i++)using(var p=new Pen(Color.FromArgb(6,12,39,49),i*1.8f))g.DrawPath(p,path);
@@ -120,7 +162,8 @@ namespace PawPing {
                     }else{
                         Label(g,app,14,25,w-51,12,muted,false,false);Label(g,"×",w-42,25,32,17,muted,false,true);
                         Label(g,kind==BubbleType.Done?"已恢复空闲，请查看结果。":prompt==Prompt.Question?"有问题等你回答。":"可能需要你确认。",14,56,w-28,14,ink,true,false);
-                        Label(g,kind==BubbleType.Done?"恢复空闲":"待处理",14,90,88,12,muted,false,false);Label(g,"查看详情  ↗",w-109,90,98,13,accent,true,true);
+                        string status=kind==BubbleType.Done?"恢复空闲":"待处理";
+                        Label(g,count>1?count+" 项"+status:status,14,90,96,12,muted,false,false);Label(g,"查看详情  ↗",w-109,90,98,13,accent,true,true);
                     }
                 }
                 ShownLayer=AlphaWindow.Show(this,bitmap,255);

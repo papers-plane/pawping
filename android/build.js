@@ -16,8 +16,9 @@ run(java('javac'),'-encoding','UTF-8','-source','8','-target','8','-bootclasspat
 const jar=path.join(work,'app.jar');run(java('jar'),'cf',jar,'-C',classes,'.');
 run(java('java'),'-cp',path.join(tools,'lib/d8.jar'),'com.android.tools.r8.D8','--min-api','28','--lib',android,'--output',work,jar,core);
 const raw=path.join(work,'raw.apk'),aligned=path.join(work,'aligned.apk');
-const apk=path.join(out,parallel?'PawPing-0.13.0-parallel.apk':'PawPing-0.13.0-local.apk');
 let manifest=path.join(__dirname,'AndroidManifest.xml');
+const version=fs.readFileSync(manifest,'utf8').match(/android:versionName="([\d.]+)"/)[1];
+const apk=path.join(out,'PawPing-'+version+(parallel?'-parallel.apk':'-local.apk'));
 if(parallel){
     // Different application ID; fully qualified components keep the same Java classes.
     const xml=fs.readFileSync(manifest,'utf8').replace('package="dev.pawping"','package="dev.pawping.multi"')

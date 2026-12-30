@@ -46,18 +46,20 @@ namespace PawPing {
             return ((long)span.TotalHours).ToString("00")+":"+span.Minutes.ToString("00")+":"+span.Seconds.ToString("00");
         }
         void RefreshHome(){
-            int workers=0,requests=0,unreadable=0;bool question=false,needsRestore=false;
+            int workers=0,requests=0,unreadable=0;bool question=false,needsRestore=false,unconfirmed=false;
             for(int i=0;i<rounds.Length;i++){
                 var r=rounds[i];var state=r.State;
-                string label=!preferencesUI.Enabled[i]?"已断开":paused?"已暂停":Names[(int)state];Color color=Paper.Muted;
+                string label=!preferencesUI.Enabled[i]?"已断开":suspended?"电脑休眠":paused?"已暂停":Names[(int)state];Color color=Paper.Muted;
                 bool active=state==Signal.Busy || state==Signal.Waiting || state==Signal.Ending || state==Signal.Recovering;
-                if(!paused && preferencesUI.Enabled[i])switch(state){
+                if(EnabledSource(i))switch(state){
                     case Signal.Waiting:
                         requests++;question=r.Request==Prompt.Question;
                         label=question?"等你回答":"等你授权";color=Paper.Amber;break;
                     case Signal.Busy:workers++;color=Paper.Teal;break;
                     case Signal.Recovering:case Signal.Ending:
-                        label=state==Signal.Recovering?"信号中断，重试中":"正在确认结束";color=Paper.Amber;break;
+                        if(r.HasRequest){requests++;unconfirmed=true;label="仍待核实";}
+                        else label=state==Signal.Recovering?"信号中断，重试中":"正在确认结束";
+                        color=Paper.Amber;break;
                     case Signal.Offline:label="未找到窗口";unreadable++;break;
                     case Signal.Unknown:
                         unreadable++;label="正在识别";
@@ -68,14 +70,14 @@ namespace PawPing {
                 string caption=timed?(active?"本轮用时":"上轮用时"):!paused && r.NeedsRestore?"请还原窗口":"";
                 cards[i].Present(Apps[i],label,color,timed?Duration(r.Elapsed):"--:--:--",caption);
             }
-            string summary=paused?"监控已暂停":requests>1?"两边都在等你":requests==1?(question?"有问题等你回答":"有操作等你授权"):
+            string summary=paused || suspended?MonitorState:unconfirmed?requests+" 项待处理，核实中":requests>1?"2 项待处理":requests==1?(question?"有问题等你回答":"有操作等你授权"):
                 workers==2?"两个 AI 都在工作":workers==1?"一个 AI 正在工作":
                 rounds[0].State==Signal.Ending || rounds[1].State==Signal.Ending?"正在确认结束":
                 rounds[0].State==Signal.Recovering || rounds[1].State==Signal.Recovering?"正在重新检测":
                 needsRestore?"请还原 AI 窗口":unreadable==2?"等待识别 AI 窗口":"暂时没有新任务";
             bool parallel;
             brand.Present("PawPing",summary,requests>0?Paper.Amber:Paper.Muted,"","",PetMotion.Resolve(rounds,paused,out parallel));
-            footer.Text=paused?"监控已暂停":"只读监控";
+            footer.Text=paused || suspended?MonitorState:"只读监控";
             pause.Symbol=paused?Mark.Resume:Mark.Pause;
         }
         void EnableRules(){
@@ -83,23 +85,38 @@ namespace PawPing {
             limit.Enabled=muteShort.Checked;
             minutes.Enabled=repeatLabel.Enabled=repeat.Checked;
         }
+        bool bindingRules;
+        void BindRules(){
+            bindingRules=true;
+            try{
+                away.Value=awayLimit;limit.Value=minTime;minutes.Value=rules.RepeatMinutes;
+                any.Checked=always;muteShort.Checked=rules.FilterShort;merge.Checked=rules.Merge;repeat.Checked=rules.Repeat;desktop.Checked=rules.Desktop;
+                EnableRules();
+            }finally{bindingRules=false;}
+        }
         void ChangeRules(object sender,EventArgs args){
+            if(bindingRules)return;
+            // Don't cancel deliveries or flush a merge until the whole edit is durable.
+            var next=new ReminderSettings{Desktop=desktop.Checked,Always=any.Checked,FilterShort=muteShort.Checked,
+                Merge=merge.Checked,Repeat=repeat.Checked,AwaySeconds=(int)away.Value,
+                MinimumSeconds=(int)limit.Value,RepeatMinutes=(int)minutes.Value};
+            if(reminderFile!=null){
+                try{next.Save(reminderFile);}
+                catch(Exception ex){
+                    BindRules();
+                    rulesNote.Text="保存失败，已恢复原设置。请检查本机目录权限。";rulesNote.ForeColor=Paper.Amber;
+                    Log("提醒设置未保存 · "+ex.GetType().Name);return;
+                }
+                rulesNote.Text="设置已保存到本机。授权和提问不合并、不过滤。";rulesNote.ForeColor=Paper.Muted;
+            }
+            rules.Desktop=next.Desktop;rules.Always=next.Always;rules.FilterShort=next.FilterShort;
+            rules.Merge=next.Merge;rules.Repeat=next.Repeat;rules.AwaySeconds=next.AwaySeconds;
+            rules.MinimumSeconds=next.MinimumSeconds;rules.RepeatMinutes=next.RepeatMinutes;
+            EnableRules();
             if(sender==any || sender==away || sender==desktop || sender==muteShort || sender==limit)ClearCompletions();
-            rules.Desktop=desktop.Checked;
             if(sender==any || sender==away)foreach(var t in rounds)t.CancelQueued();
             if(sender==repeat || sender==minutes)foreach(var t in rounds)t.CancelRepeat();
-            rules.Always=any.Checked;rules.FilterShort=muteShort.Checked;rules.Merge=merge.Checked;rules.Repeat=repeat.Checked;
-            rules.AwaySeconds=(int)away.Value;rules.MinimumSeconds=(int)limit.Value;rules.RepeatMinutes=(int)minutes.Value;
-            EnableRules();
             if(sender==merge && !rules.Merge)FlushCompletions(Sensor.LastActivity(),clock.ElapsedMilliseconds);
-            if(reminderFile==null)return;
-            try{
-                rules.Save(reminderFile);
-                rulesNote.Text="设置已保存到本机。授权和提问不合并、不过滤。";rulesNote.ForeColor=Paper.Muted;
-            }catch(Exception ex){
-                rulesNote.Text="保存失败，改动仅本次有效。请检查本机目录权限。";rulesNote.ForeColor=Paper.Amber;
-                Log("提醒设置未保存 · "+ex.GetType().Name);
-            }
         }
         void Setup(){
             Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -132,9 +149,7 @@ namespace PawPing {
             away.Name="AwaySeconds";limit.Name="ShortSeconds";any.Name="AlwaysSend";muteShort.Name="FilterShort";
             minutes.Name="RepeatMinutes";repeat.Name="RepeatOnce";merge.Name="MergeFinishes";
             away.AccessibleName=awayLabel.Text;limit.AccessibleName="最短任务时长（秒）";minutes.AccessibleName=repeatLabel.Text;
-            away.Value=awayLimit;limit.Value=minTime;minutes.Value=rules.RepeatMinutes;
-            any.Checked=always;muteShort.Checked=rules.FilterShort;merge.Checked=rules.Merge;repeat.Checked=rules.Repeat;desktop.Checked=rules.Desktop;
-            EnableRules();
+            BindRules();
             foreach(var box in new[]{any,muteShort,merge,repeat,desktop})box.CheckedChanged+=ChangeRules;
             foreach(var number in new[]{away,limit,minutes})number.ValueChanged+=ChangeRules;
             testNote.Text="由 Windows 决定如何展示";

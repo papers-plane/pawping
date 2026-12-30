@@ -12,6 +12,11 @@ namespace PawPing {
         public bool Wait=true,Done=true,Sound,Top=true,Reduce,Hotkey;
         public readonly bool[] Enabled={true,true};
         public bool Dark {get{return Theme==0?PetBubble.DarkTheme():Theme==2;}}
+        internal void CopyFrom(SurfacePreferences a){
+            Theme=a.Theme;Opacity=a.Opacity;Seconds=a.Seconds;Wait=a.Wait;Done=a.Done;
+            Sound=a.Sound;Top=a.Top;Reduce=a.Reduce;Hotkey=a.Hotkey;
+            a.Enabled.CopyTo(Enabled,0);
+        }
         public static SurfacePreferences Load(string file){
             try{
                 if(File.Exists(file) && new FileInfo(file).Length<=1024){
@@ -53,9 +58,40 @@ namespace PawPing {
             DismissFlyout();if(settingsView!=null && !settingsView.IsDisposed)settingsView.Close();
             Restore();Navigate(next);
         }
+        readonly SurfacePreferences storedSurface=new SurfacePreferences();
+        DesktopSettings storedDesktop;
+        void RememberDesktop(){storedDesktop=desktopChoice.Snapshot();storedSurface.CopyFrom(preferencesUI);}
+        bool restoringDesktop;
+        void SaveDesktop(string path){
+            if(restoringDesktop)return;
+            try{desktopChoice.Save(path);storedDesktop=desktopChoice.Snapshot();saveIssue="";}
+            catch(Exception e){
+                saveIssue="桌面设置保存失败，已还原，请检查目录权限。";
+                Log(saveIssue+" · "+e.GetType().Name);
+                restoringDesktop=true;
+                try{
+                    desktopChoice.RestoreFrom(storedDesktop);
+                    if(pet!=null && !pet.IsDisposed){
+                        pet.RestorePosition(Screen.FromRectangle(pet.Bounds),dpi);
+                        var fade=pet.ContextMenuStrip.Items["Fade"] as ToolStripMenuItem;
+                        if(fade!=null)fade.Checked=desktopChoice.Fade;
+                        pet.UpdateOpacity();
+                    }
+                }finally{restoringDesktop=false;}
+            }
+            RefreshPreferences();
+        }
+        void RefreshPreferences(){
+            if(settingsView!=null && !settingsView.IsDisposed)settingsView.Invalidate();
+            if(flyout!=null && !flyout.IsDisposed)flyout.Invalidate();
+        }
         bool StoreSurface(){
-            try{preferencesUI.Save(surfaceFile);saveIssue="";return true;}
-            catch(Exception){saveIssue="未能保存，请检查本机目录权限。";return false;}
+            try{preferencesUI.Save(surfaceFile);storedSurface.CopyFrom(preferencesUI);saveIssue="";return true;}
+            catch(Exception e){
+                preferencesUI.CopyFrom(storedSurface);
+                saveIssue="设置保存失败，已还原，请检查目录权限。";
+                Log(saveIssue+" · "+e.GetType().Name);return false;
+            }
         }
         const int PetKey=0x5041;
         [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h,int id,uint modifiers,uint key);
@@ -69,7 +105,7 @@ namespace PawPing {
             bool wanted=!preferencesUI.Hotkey;
             if(isolated)return;
             preferencesUI.Hotkey=wanted;
-            if(!StoreSurface()){preferencesUI.Hotkey=!wanted;return;}
+            if(!StoreSurface())return;
             if(wanted)RestoreKey();else ReleaseKey();
         }
         Action loginRefresh;
@@ -77,23 +113,21 @@ namespace PawPing {
         bool EnabledSource(int i){return preferencesUI.Enabled[i] && !paused && !suspended;}
         void SwitchSource(int i){
             var flags=preferencesUI.Enabled;flags[i]=!flags[i];
-            if(!StoreSurface()){flags[i]=!flags[i];return;}
-            pet.notice.Forget(rounds[i]);rounds[i].CancelQueued();pending[i].Clear();rounds[i]=new Round();
-            if((!AnySource && !paused) || (flags[i] && paused))TogglePause();
-            else if(samplers[i]!=null)samplers[i].Restart(EnabledSource(i));
-            samples[i]=flags[i]?"重新采样中":"已断开";UpdateDiagnosis();RefreshHome();RefreshPet();
+            if(!StoreSurface())return;
+            SourceChanged(i);
         }
         void ApplySurface(){
             var a=preferencesUI;pet.Presentation(a.Top,a.Reduce);pet.notice.Configure(a);pet.notice.Filter(a.Wait,a.Done);
             if(!a.Wait)foreach(var t in rounds)t.CancelQueued();
             if(!a.Done)ClearCompletions();
+            RefreshPet();
         }
-        void SaveSurface(){StoreSurface();ApplySurface();}
+        void SaveSurface(){if(StoreSurface())ApplySurface();else pet.notice.Configure(preferencesUI);RefreshPreferences();}
         void ShowPet(){if(!pet.Visible)pet.ContextMenuStrip.Items[1].PerformClick();}
         void UpdateSurface(){
             if(settingsView!=null && !settingsView.IsDisposed)settingsView.ValidateCode();
             if(settingsView!=null && !settingsView.IsDisposed && (settingsView.Tab==2 || settingsView.Tab==3 || settingsView.Tab==4))settingsView.Invalidate();
-            if(flyout!=null && !flyout.IsDisposed && flyout.Tab==8)flyout.Invalidate();
+            if(flyout!=null && !flyout.IsDisposed)flyout.Invalidate();
         }
         sealed class DeskSurface:Form {
             sealed class Hit {
@@ -141,7 +175,7 @@ namespace PawPing {
                 ConcealCode();FinishSlider();preview.Stop();trying=false;
                 if(pick==4){host.loginRefresh();host.RestoreKey();}
                 if(pick==2 && (expanded<0 || !Pref.Enabled[expanded]))expanded=Pref.Enabled[0]?0:Pref.Enabled[1]?1:-1;
-                bool first=!Visible;tab=pick;key=-1;mouse=new PointF(-1,-1);
+                bool first=!Visible;tab=pick;detailSource=-1;key=-1;mouse=new PointF(-1,-1);
                 var screen=first?Screen.FromRectangle(host.pet.Visible?host.pet.Bounds:host.Bounds):Screen.FromRectangle(Bounds);
                 FitTo(screen,first);if(first)Show();Activate();Invalidate();Update();
             }
@@ -168,6 +202,7 @@ namespace PawPing {
                     FitTo(Screen.FromPoint(p),false);if(dragging){start=Cursor.Position;origin=Location;}m.Result=IntPtr.Zero;return;
                 }
                 base.WndProc(ref m);
+                if(m.Msg==0x001a && !Disposing && !IsDisposed && Pref.Theme==0 && host.pet!=null && !host.pet.IsDisposed)host.pet.notice.Configure(Pref);
                 if((m.Msg==0x007e || m.Msg==0x001a) && IsHandleCreated && !Disposing && !IsDisposed && Visible)
                     BeginInvoke(new Action(delegate{if(!IsDisposed && Visible)FitTo(Screen.FromRectangle(Bounds),false);}));
             }
@@ -199,7 +234,6 @@ namespace PawPing {
             }
             void Area(string name,RectangleF r,Action action){
                 if(action==null)return;
-                if(key==hits.Count)using(var p=Rounded(r,9))using(var pen=new Pen(accent,1.5f))g.DrawPath(pen,p);
                 hits.Add(new Hit{Name=name,Box=r,Run=action});
             }
             void Button(string name,string text,int x,int y,int w,Action action,bool primary=false,bool plain=false,int h=38,int align=1){
@@ -261,7 +295,7 @@ namespace PawPing {
                 using(var triangle=new SolidBrush(Color.FromArgb(Pref.Opacity*255/100,dark?C(0x122d4b):C(0xeaf7ff)))){
                     var tip=new[]{new PointF(bx+bw-1,by+13),new PointF(bx+bw+9,by+18),new PointF(bx+bw-1,by+22)};g.FillPolygon(triangle,tip);g.DrawLines(Pens.White,tip);
                 }
-                Label(message?(trying?"完成提醒预览。":"有个问题等你回复。 "):"我在这儿。",bx,by+17,bw,15,ink,false,1);g.Restore(state);
+                Label(message?(trying?"恢复空闲提醒预览。":"有个问题等你回复。 "):"我在这儿。",bx,by+17,bw,15,ink,false,1);g.Restore(state);
             }
             void Slider(string name,string label,int y,float ratio,string value){
                 Label(label,237,y,235,17,ink);float u=499+388*ratio;Box(496,y-3,394,6,3,track);Box(496,y-3,Math.Max(6,u-493),6,3,teal);
@@ -293,14 +327,14 @@ namespace PawPing {
                 Pill("try","试一下",919,66,106,delegate{trying=true;preview.Stop();preview.Start();if(Pref.Sound)System.Media.SystemSounds.Asterisk.Play();});
                 Scene(true);
                 Toggle("wait","等我回复时提醒",353,Pref.Wait,delegate{Pref.Wait=!Pref.Wait;host.SaveSurface();});Rule(378);
-                Toggle("done","任务完成时提醒",403,Pref.Done,delegate{Pref.Done=!Pref.Done;host.SaveSurface();});Rule(428);
+                Toggle("done","窗口恢复空闲时提醒（不代表任务成功）",403,Pref.Done,delegate{Pref.Done=!Pref.Done;host.SaveSurface();});Rule(428);
                 Toggle("error","任务出错时提醒",452,false,null);Rule(477);
                 Toggle("sound","提醒声音",501,Pref.Sound,delegate{Pref.Sound=!Pref.Sound;host.SaveSurface();});Rule(526);
-                Label("完成消息停留时间",237,555,450,17,ink);Pill("duration",Pref.Seconds+" 秒          ",851,555,166,delegate{
+                Label("空闲消息停留时间",237,555,450,17,ink);Pill("duration",Pref.Seconds+" 秒          ",851,555,166,delegate{
                     var menu=MenuForChoice();foreach(int sec in new[]{3,5,8,10,15,30}){int n=sec;menu.Items.Add(sec+" 秒",null,delegate{Pref.Seconds=n;host.SaveSurface();Invalidate();});}
                     PresentChoices(menu,851,573);
                 },false);Symbol(9,992,554,.8f);Rule(585);
-                Label("等待回复的消息会收成标记，直到状态变化。",237,610,570,15,sub);
+                Label("收起等待提醒会保留标记，不代表已经处理。",237,610,570,15,sub);
                 Button("advanced","更多提醒设置  ›",855,592,162,delegate{host.Details(Page.Settings);},false,true);
             }
             ContextMenuStrip MenuForChoice(){if(choices!=null)choices.Dispose();choices=new ContextMenuStrip{ShowImageMargin=false};return choices;}
@@ -320,7 +354,7 @@ namespace PawPing {
                     if(n<0)Label("未接入",732,cy,226,16,sub,false,2);
                     else if(!active)Pill("source"+n,"连接",908,cy,98,delegate{host.SwitchSource(index);expanded=index;},false);
                     else{
-                        var state=host.rounds[n].State;string status=host.paused?"已暂停":Names[(int)state];
+                        var state=host.rounds[n].State;string status=SourceStatus(n);
                         Dot(775,cy,5,host.paused || state==Signal.Offline || state==Signal.Unknown?track:state==Signal.Waiting?amber:teal);
                         Label(status+"  ·  只读",788,cy,185,16,ink);Symbol(expanded==n?9:10,995,cy,1);
                         Area("app"+n,row,delegate{expanded=expanded==index?-1:index;});
@@ -336,7 +370,7 @@ namespace PawPing {
                 for(int i=0;i<2;i++)if(Pref.Enabled[i] && expanded==i){int index=i;Pill("source"+index,"断开 "+Apps[i],795,516,223,delegate{host.SwitchSource(index);},false);}
                 Button("support","找不到我的应用",500,570,250,delegate{MessageBox.Show(this,"当前只识别 ChatGPT 和 Cherry Studio 桌面窗口的控件状态。请打开对应窗口；如已最小化，请先还原。不会读取聊天正文。","应用连接");},false,true);
             }
-            readonly Timer hideCode=new Timer{Interval=60000};
+            readonly Timer hideCode=new Timer{Interval=QrLifetime};
             Lan codeOwner;Bitmap code;bool keepPair;
             string pairingError="";
             internal bool HasCode {get{return code!=null;}}
@@ -345,12 +379,12 @@ namespace PawPing {
                 hideCode.Stop();code.Dispose();code=null;codeOwner=null;Invalidate();
             }
             internal void ValidateCode(){
-                if(codeOwner!=null && (codeOwner!=host.lan || codeOwner.Connected || codeOwner.Paired || host.suspended || !Visible || tab!=3 || WindowState==FormWindowState.Minimized))ConcealCode();
+                if(codeOwner!=null && (!host.CanRevealQr(codeOwner,this) || tab!=3))ConcealCode();
             }
             internal void ShowCode(){
                 var sender=host.lan;
-                if(sender==null || sender.Paired || sender.Connected || host.suspended || !Visible || WindowState==FormWindowState.Minimized || tab!=3)return;
-                try{ConcealCode();code=PairBitmap(sender.Pair);codeOwner=sender;pairingError="";hideCode.Start();}
+                if(!host.CanRevealQr(sender,this) || tab!=3)return;
+                try{host.ClearQr();ConcealCode();code=PairBitmap(sender.Pair);codeOwner=sender;pairingError="";hideCode.Start();}
                 catch(Exception){pairingError="无法生成二维码，请检查配对。";}
                 Invalidate();
             }
@@ -365,7 +399,7 @@ namespace PawPing {
                         string detail="只在获准的可信局域网中开启配对。\n"+selected+"\n"+(keepPair?"配对成功后记住手机，下次自动重连。":"本次临时连接，退出后需重新扫码。")+"\n\n二维码是连接凭据，请勿截图或分享。";
                         if(MessageBox.Show(this,detail,"开启局域网配对",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
                         if(host.suspended || host.lan!=null || host.profile.Exists || tab!=3 || !Visible || IsDisposed)return;
-                        host.OpenPhone();bool exists=false;foreach(NetworkChoice now in host.ips.Items)if(now.ToString()==selected.ToString())exists=true;
+                        host.OpenPhone();bool exists=false;foreach(NetworkChoice now in host.ips.Items)if(now.Adapter==selected.Adapter && now.Address.Equals(selected.Address))exists=true;
                         if(!exists){pairingError="所选网络已变化，请重新选择。";return;}
                         try{host.StartLan(selected.Address,keepPair);ShowCode();}
                         catch(Exception){pairingError="开启失败，请检查网络或重试。";}
@@ -388,7 +422,7 @@ namespace PawPing {
                 Label("连接手机",237,125,448,20,ink,true);Rule(150);
                 Box(289,176,228,224,12,Color.FromArgb(135,dark?side:Color.White),line);
                 bool fresh=lan!=null && !lan.Paired;
-                if(code!=null && codeOwner==lan && fresh && !host.suspended){
+                if(code!=null && codeOwner==lan && fresh && host.CanRevealQr(lan,this)){
                     var old=g.Save();g.InterpolationMode=InterpolationMode.NearestNeighbor;g.PixelOffsetMode=PixelOffsetMode.Half;
                     g.DrawImage(code,new Rectangle(296,181,214,214));g.Restore(old);
                 }else{
@@ -453,43 +487,93 @@ namespace PawPing {
                 if(host.saveIssue.Length!=0)Label(host.saveIssue,237,645,778,14,amber);
             }
             void Quick(){
-                string[] labels={"查看全部任务","贴边探头","桌角坐姿","任务栏趴姿","连接手机","设置"};
+                Button("list","监工列表",9,7,198,delegate{Open(8);},false,true,36,0);
+                Label(host.WaitingCount+" 待处理",104,25,89,13,host.WaitingCount>0?amber:sub,false,2);
+                Rule(43,9,207);
+                string[] labels={"贴边探头","桌角坐姿","任务栏趴姿"};
                 for(int i=0;i<labels.Length;i++){
-                    int n=i,y=9+i*42+(i>=4?14:0);
-                    Button("quick"+i,labels[i],9,y,198,delegate{
-                        if(n==0){Open(8);return;}
-                        Close();if(n<=3){if((int)host.pet.Mode!=n-1)host.pet.SetMode((Posture)(n-1));}else host.ShowSettings(n==4?3:0);
-                    },false,true,42,0);
-                    if(i>=1 && i<=3 && (int)host.pet.Mode==i-1)Label("✓",164,y+21,30,14,accent,false,1);
+                    var pick=(Posture)i;int y=45+i*32;
+                    Button("pose"+i,labels[i],9,y,198,delegate{
+                        if(host.pet.Mode!=pick)host.pet.SetMode(pick);
+                        if(host.saveIssue=="")Close();
+                    },false,true,32,0);
+                    if(host.pet.Mode==pick)Label("✓",164,y+16,30,14,accent,false,1);
                 }
-                Rule(184,9,207);
+                int width=host.desktopChoice.Logical;
+                Button("smaller","−",14,148,48,delegate{host.pet.SetWidth(width-8);},false,false,32);
+                Button("bigger","+",154,148,48,delegate{host.pet.SetWidth(width+8);},false,false,32);
+                Label(host.saveIssue==""?width+" px":"保存失败",62,164,92,13,host.saveIssue==""?ink:amber,false,1);
+                Rule(188,9,207);
+                Button("pause",!host.AnySource?"连接应用":host.paused?"继续监控":"暂停监控",9,191,198,delegate{Close();host.TogglePause();},false,true,38,0);
+                Button("settings","设置",9,231,86,delegate{host.ShowSettings(0);},false,true,40,0);
+                Button("phone","手机连接",100,231,107,delegate{host.ShowSettings(3);},false,true,40);
             }
+            int detailSource=-1;
             int Rank(int i){
                 if(!host.EnabledSource(i))return 5;var r=host.rounds[i];
-                return r.State==Signal.Waiting?0:r.State==Signal.Recovering?1:r.State==Signal.Ended?2:r.State==Signal.Busy || r.State==Signal.Ending?3:4;
+                return r.HasRequest?0:r.State==Signal.Recovering?1:r.State==Signal.Ended?2:r.State==Signal.Busy || r.State==Signal.Ending?3:4;
+            }
+            string SourceStatus(int i){
+                if(!Pref.Enabled[i])return "已断开";
+                if(host.suspended)return "电脑休眠";
+                if(host.paused)return "已暂停";
+                var r=host.rounds[i];
+                if(r.State==Signal.Recovering)return "信号中断";
+                if(r.HasRequest)return r.State!=Signal.Waiting?"等待核实":r.Request==Prompt.Question?"待回答":"待确认";
+                return r.State==Signal.Ending?"核实空闲中":Names[(int)r.State];
+            }
+            string SourceNote(int i){
+                var r=host.rounds[i];
+                if(!host.EnabledSource(i))return "未在采样";
+                if(r.NeedsRestore)return "请还原窗口";
+                if(r.State==Signal.Recovering)return r.HasRequest?"上次等待 · 状态未知":"状态暂时未知";
+                if(r.State==Signal.Ended)return "请回原应用查看结果";
+                if(r.HasRequest)return r.Request==Prompt.Question?"请回原应用回答":"请回原应用核实授权";
+                return Rank(i)>=4 || r.Elapsed<=0?"应用窗口":"本轮用时  "+Duration(r.Elapsed);
+            }
+            void SourceDetail(int i){
+                Button("back","‹  列表",12,12,76,delegate{Open(8);},false,true,36);
+                Label(Apps[i],91,30,177,16,ink,true,1);Button("close","×",286,14,34,Close,false,true,32);
+                Rule(54,16,320);
+                Label(SourceStatus(i),17,82,300,18,Rank(i)<2?amber:accent,true);
+                Label(SourceNote(i),17,112,300,14,ink);
+                Label("仅观察应用窗口，不能定位具体会话。",17,148,303,13,sub);
+                Label("请在原应用中核对结果、回复或授权。",17,170,303,13,sub);
+                Rule(192,16,320);Button("connections","应用连接",195,205,124,delegate{host.ShowSettings(2);});
             }
             void Tasks(){
+                if(detailSource>=0){SourceDetail(detailSource);return;}
                 Label("监工列表",15,30,88,15,ink,true);
-                int count=0;for(int n=0;n<2;n++)if(Rank(n)<=3 && Rank(n)!=2)count++;
-                Label(host.paused?"已暂停":count+" 个活动窗口",99,30,163,12,sub);Button("close","×",286,14,34,Close,false,true,32);
-                int first=Rank(1)<Rank(0)?1:0;
-                for(int n=0;n<2;n++){
-                    int i=n==0?first:1-first,y=53+65*n;var r=host.rounds[i];var box=new RectangleF(16,y,304,65);
+                int count=0;var order=new List<int>();
+                for(int n=0;n<Apps.Length;n++){
+                    order.Add(n);if(host.EnabledSource(n) && (host.rounds[n].State==Signal.Busy || host.rounds[n].State==Signal.Waiting))count++;
+                }
+                order.Sort((a,b)=>{
+                    int rank=Rank(a).CompareTo(Rank(b));
+                    if(rank!=0)return rank;
+                    return Rank(a)==0?host.rounds[a].RequestId.CompareTo(host.rounds[b].RequestId):a.CompareTo(b);
+                });
+                Label(host.paused || host.suspended?host.MonitorState:host.WaitingCount>0?host.WaitingCount+" 待处理":count+" 个活动窗口",99,30,163,12,sub);
+                Button("close","×",286,14,34,Close,false,true,32);
+                for(int n=0;n<order.Count;n++){
+                    int i=order[n],y=53+65*n;var box=new RectangleF(16,y,304,65);
                     Rule(y,16,320);if(box.Contains(mouse))Box(16,y+2,304,61,9,soft);
-                    Box(18,y+19,27,27,8,C(i==0?0x283535:0xfde8ec));Label(i==0?"G":"C",18,y+32,27,14,i==0?Color.White:C(0xab4058),true,1);
-                    string status=!host.preferencesUI.Enabled[i]?"已断开":host.paused?"已暂停":r.State==Signal.Waiting?(r.Request==Prompt.Question?"待回答":"待确认"):r.State==Signal.Recovering?"信号中断":Names[(int)r.State];
-                    string note=Rank(i)>=4?"应用窗口":r.State==Signal.Recovering?"进度暂时未知":r.State==Signal.Ended?"请回原应用查看结果":"本轮用时  "+Duration(r.Elapsed);
-                    Label(Apps[i],53,y+22,174,14,ink);Label(note,53,y+43,179,12,sub);Label(status,225,y+32,94,12,Rank(i)<2?amber:accent,false,2);
-                    Area("detail"+i,box,delegate{host.Details(Page.Home);});
+                    Box(18,y+19,27,27,8,C(i==0?0x283535:0xfde8ec));Label(i==0?"G":Apps[i].Substring(0,1),18,y+32,27,14,i==0?Color.White:C(0xab4058),true,1);
+                    Label(Apps[i],53,y+22,170,14,ink);Label(SourceNote(i),53,y+43,170,12,sub);Label(SourceStatus(i),225,y+32,94,12,Rank(i)<2?amber:accent,false,2);
+                    Area("detail"+i,box,delegate{detailSource=i;key=-1;});
                 }
                 Rule(183,16,320);Label("按应用窗口显示，不读取会话标题",15,216,215,12,sub);
                 Button("dashboard","详情",249,199,70,delegate{host.Details(Page.Home);});
             }
             protected override void OnPaint(PaintEventArgs e){
                 if(host.pet==null || host.pet.IsDisposed)return;
+                // Preserve keyboard focus by identity when a new wait reorders the list.
+                string focused=key>=0 && key<hits.Count?hits[key].Name:null;
                 g=e.Graphics;var state=g.Save();Palette();hits.Clear();g.Clear(panel);g.TranslateTransform(ox,oy);g.ScaleTransform(zoom,zoom);
                 g.SmoothingMode=SmoothingMode.AntiAlias;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
                 if(tab==7)Quick();else if(tab==8)Tasks();else Settings();
+                key=focused==null?-1:hits.FindIndex(h=>h.Name==focused);
+                if(key>=0)using(var p=Rounded(hits[key].Box,9))using(var pen=new Pen(accent,1.5f))g.DrawPath(pen,p);
                 if(!wide)using(var edge=Rounded(new RectangleF(.5f,.5f,logicalWidth-1,logicalHeight-1),popup?18:21))using(var p=new Pen(Color.FromArgb(100,255,255,255)))g.DrawPath(p,edge);
                 g.Restore(state);g=null;
             }
@@ -508,7 +592,7 @@ namespace PawPing {
             }
             void FinishSlider(){
                 if(!sliding)return;sliding=false;
-                if(pressed=="alpha")host.StoreSurface();else host.pet.CommitSize();
+                if(pressed=="alpha")host.SaveSurface();else host.pet.CommitSize();
             }
             protected override void OnMouseDown(MouseEventArgs e){
                 base.OnMouseDown(e);if(e.Button!=MouseButtons.Left)return;
@@ -532,7 +616,7 @@ namespace PawPing {
                 if(hit!=null && was==hit.Name){hit.Run();if(!IsDisposed){Invalidate();Update();}}
             }
             protected override bool ProcessCmdKey(ref Message m,Keys k){
-                if(k==Keys.Escape){Close();return true;}
+                if(k==Keys.Escape){if(tab==8 && detailSource>=0)Open(8);else Close();return true;}
                 if(hits.Count!=0){
                     if(k==Keys.Tab || k==(Keys.Tab|Keys.Shift) || k==Keys.Down || k==Keys.Up){
                         int step=k==Keys.Up || (k&Keys.Shift)!=0?-1:1;key=key<0?(step>0?0:hits.Count-1):(key+step+hits.Count)%hits.Count;Invalidate();return true;
@@ -540,7 +624,7 @@ namespace PawPing {
                     if(key>=0 && key<hits.Count){
                         if(hits[key].Name=="alpha" && (k==Keys.Left || k==Keys.Right)){Pref.Opacity=Math.Max(50,Math.Min(100,Pref.Opacity+(k==Keys.Left?-1:1)));host.SaveSurface();Invalidate();return true;}
                         if(hits[key].Name=="width" && (k==Keys.Left || k==Keys.Right)){host.pet.SetWidth(host.desktopChoice.Logical+(k==Keys.Left?-1:1));Invalidate();return true;}
-                        if(k==Keys.Enter || k==Keys.Space){hits[key].Run();if(!IsDisposed)Invalidate();return true;}
+                        if(k==Keys.Enter || k==Keys.Space){hits[key].Run();if(!IsDisposed){Invalidate();Update();}return true;}
                     }
                 }
                 return base.ProcessCmdKey(ref m,k);

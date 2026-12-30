@@ -35,9 +35,27 @@ namespace PawPing {
         public bool Away(ReminderSettings settings){return Input.HasValue && Seconds>=settings.AwaySeconds;}
     }
 
+    // Immediate desktop projection of accepted completions. Delayed system/phone dispatch
+    // continues through Pending.Due, so foreground activity can still withdraw a queued alert.
+    sealed class CompletionGroup {
+        long first;
+        internal int Mask {get;private set;}
+        internal void Forget(int i){Mask&=~(1<<i);}
+        internal void Clear(){Mask=0;}
+        internal bool Add(int i,long now,bool merge){
+            bool join=merge && Mask!=0 && (Mask&(1<<i))==0 && now>=first && Pending.WithinWindow(first,now);
+            if(!join){first=now;Mask=0;}
+            Mask|=1<<i;
+            return !join;
+        }
+    }
+
     // One candidate per client. All scheduling is on the UI thread; only Delivery crosses threads.
     sealed class Pending {
-        const int MergeMs=5000;
+        internal const int MergeMs=5000;
+        internal static bool WithinWindow(long a,long b){return Math.Abs(a-b)<=MergeMs;}
+        // Only the same accepted observation can drive a pet action, sound or dispatch slot.
+        internal bool PresentNow {get;private set;}
         uint? lastInput, stamp;
         bool pending, combined, seen;
         public bool Local {get;private set;}
@@ -45,9 +63,10 @@ namespace PawPing {
         Delivery submitted;
         public void Clear(){
             if(submitted!=null)submitted.Cancel();
-            lastInput=stamp=null;pending=combined=seen=Local=false;readyAt=-1;submitted=null;
+            lastInput=stamp=null;pending=combined=seen=Local=PresentNow=false;readyAt=-1;submitted=null;
         }
         public void Observe(Round round,bool foreground,Activity input,ReminderSettings rules,long now){
+            PresentNow=false;
             if(round.Discontinuous || (round.State!=Signal.Idle && round.State!=Signal.Ended && round.State!=Signal.Ending)){
                 Clear();return;
             }
@@ -58,6 +77,7 @@ namespace PawPing {
                 if(round.State==Signal.Ending)return;
                 if(!rules.Eligible(round) || (seen && !rules.Always)){Clear();return;}
                 pending=true;stamp=input.Input;
+                PresentNow=!foreground && !seen && !input.Away(rules);
                 // Choose one destination. A local reminder never becomes a delayed phone push.
                 Local=rules.Desktop && !rules.Always && !foreground && input.Input.HasValue && !input.Away(rules);
             }
@@ -89,7 +109,7 @@ namespace PawPing {
             }
             bool a=slots[0].pending && slots[0].readyAt>=0,b=slots[1].pending && slots[1].readyAt>=0;
             if(!a && !b)return 0;
-            if(a && b && rules.Merge && slots[0].Local==slots[1].Local && Math.Abs(slots[0].readyAt-slots[1].readyAt)<=MergeMs)return 3;
+            if(a && b && rules.Merge && slots[0].Local==slots[1].Local && WithinWindow(slots[0].readyAt,slots[1].readyAt))return 3;
             int first=a && (!b || slots[0].readyAt<=slots[1].readyAt)?0:1;
             var other=rounds[1-first].State;
             if(rules.Merge && !slots[first].combined && (other==Signal.Busy || other==Signal.Ending ||

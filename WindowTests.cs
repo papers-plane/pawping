@@ -103,6 +103,10 @@ namespace PawPing {
             check(cards[0].Text.Contains("25:01:01") && cards[1].Text.Contains("等你回答") && brand.Text.Contains("等你回答"),"parallel question and duration beyond 24 hours");
             rounds[1].Update(new Reading(Signal.Waiting,"",(IntPtr)1,Prompt.Approval),1300);RefreshHome();
             check(brand.Text.Contains("授权") && cards[1].Text.Contains("等你授权"),"dashboard distinguishes approval");
+            rounds[0].Update(new Reading(Signal.Waiting,"",(IntPtr)2,Prompt.Question),1500);RefreshHome();
+            check(WaitingCount==2 && brand.Text.Contains("2 项待处理"),"dashboard and badge count the same two requests");
+            rounds[1].Update(new Reading(Signal.Idle,"",(IntPtr)1),2200);RefreshHome();
+            check(WaitingCount==2 && brand.Text.Contains("核实中") && cards[1].Text.Contains("仍待核实"),"brief idle preserves the unconfirmed request on the legacy dashboard");
             rounds[0]=new Round{State=Signal.Offline};rounds[1]=new Round{State=Signal.Idle};RefreshHome();
             check(cards[0].Text.Contains("未找到窗口") && cards[1].Text.Contains("空闲"),"missing window differs from idle");
             var h=(IntPtr)7;var signals=new Signals(false);
@@ -146,9 +150,12 @@ namespace PawPing {
             // Hold the fixture with a Windows share lock. A failed atomic replace must leave the previous values intact.
             using(var locked=File.Open(reminderFile,FileMode.Open,FileAccess.Read,FileShare.Read)){
                 minutes.Value=8;
-                check(rulesNote.Text.Contains("保存失败") && rules.RepeatMinutes==8 && ReminderSettings.Load(reminderFile).RepeatMinutes==7,"save failure keeps original and warns about session-only edit");
+                check(rulesNote.Text.Contains("保存失败") && minutes.Value==7 && rules.RepeatMinutes==7 && ReminderSettings.Load(reminderFile).RepeatMinutes==7,"failed write rolls back editor, live rules and saved value");
+                any.Checked=false;
+                check(any.Checked && rules.Always && !desktop.Enabled,"failed routing edit does not change the active delivery policy");
             }
-            minutes.Value=7;check(rulesNote.Text.Contains("已保存"),"next edit recovers after settings lock");
+            minutes.Value=8;check(rulesNote.Text.Contains("已保存") && ReminderSettings.Load(reminderFile).RepeatMinutes==8,"next edit recovers after settings lock");
+            minutes.Value=7;
             var key=new Message();check(ProcessCmdKey(ref key,Keys.Escape) && page==Page.Home && phone.Visible,"Escape returns from settings");
             history.PerformClick();check(events.Visible && diagnosis.Visible && !phone.Visible,"diagnosis is in history only");back.PerformClick();
             phone.PerformClick();check(page==Page.Phone && stage==PhoneStage.Start && !remember.Checked && lan==null && qr.Image==null,"guide starts offline without remembering");
@@ -168,14 +175,17 @@ namespace PawPing {
                 Press(connection,77,297);Press(connection,394,427);Press(connection,920,19);check(!connection.HasCode,"minimizing clears code");
                 ShowSettings(3);Press(connection,394,427);TogglePause();check(!connection.HasCode,"pausing clears code");TogglePause();
                 Press(connection,394,427);TestPowerMessage(4);check(!connection.HasCode,"simulated suspend drops settings QR");TestPowerMessage(18);
-                connection.Close();Restore();phone.PerformClick();check(stage==PhoneStage.Scan && qr.Image!=null,"returning to legacy guide on explicit open");
+                connection.Close();Restore();phone.PerformClick();
+                check(stage==PhoneStage.Scan && qr.Image==null && retry.Visible,"legacy guide does not reveal a concealed QR on entry");
+                retry.PerformClick();check(qr.Image!=null && qr.Visible,"explicit reveal in legacy guide");
                 TestPowerMessage(4);
                 check(suspended && page==Page.Home && qr.Image==null && !mergeTimer.Enabled,"suspend hides a visible pairing code");
                 TestPowerMessage(18);var resumed=rounds[0];TestPowerMessage(7);
                 check(!suspended && !paused && rounds[0]==resumed && page==Page.Home && qr.Image==null,"automatic and manual resume reset once and never redisplay a QR");
                 phone.PerformClick();
                 back.PerformClick();check(page==Page.Home && qr.Image==null && lan!=null,"back clears QR but leaves chosen pairing open");
-                phone.PerformClick();check(qr.Image!=null && stage==PhoneStage.Scan,"reopening guide restores pending QR");
+                phone.PerformClick();check(qr.Image==null && stage==PhoneStage.Scan && lan!=null,"reopening keeps the listener but does not restore the QR");
+                retry.PerformClick();check(qr.Image!=null,"explicit request shows pending QR again");
                 Hide();check(page==Page.Home && qr.Image==null,"hiding panel clears QR");Show();
                 phone.PerformClick();toggle.PerformClick();
                 check(lan==null && !profile.Exists && qr.Image==null && !remember.Checked,"cancel closes listener and clears QR");
@@ -193,6 +203,27 @@ namespace PawPing {
             back.PerformClick();
         }
         // Opt-in hardware test: use native DPI messages, never move the cursor or change display settings.
+        internal static void CheckOnboarding(string root,Action<bool,string> check){
+            string folder=Directory.CreateDirectory(Path.Combine(root,"first-run")).FullName;
+            for(int pass=0;pass<2;pass++)using(var f=new Probe(false,true,folder,true)){
+                f.Show();
+                try{
+                    // Pump the real 300 ms welcome timer; a restart must stay quiet for the same interval.
+                    var elapsed=System.Diagnostics.Stopwatch.StartNew();
+                    do{Application.DoEvents();Thread.Sleep(10);}while(elapsed.ElapsedMilliseconds<650);
+                    check(f.pet.Visible && f.paused && !f.samplers[0].Running && !f.samplers[1].Running && f.lan==null,"304 no automatic source or phone on launch "+pass);
+                    var bubble=f.pet.notice;
+                    if(pass==0){
+                        check(bubble.Visible,"304 first launch offers companionship");
+                        int x=200*f.pet.DisplayDpi/96,y=75*f.pet.DisplayDpi/96;
+                        UiMessage(bubble.Handle,0x201,(IntPtr)1,(IntPtr)(x+(y<<16)));
+                        UiMessage(bubble.Handle,0x202,IntPtr.Zero,(IntPtr)(x+(y<<16)));
+                        var saved=DesktopSettings.Load(Path.Combine(folder,"desktop.ini"));
+                        check(!bubble.Visible && saved.SetupDone && saved.CompanionOnly,"304 skip connection persists");
+                    }else check(!bubble.Visible && f.desktopChoice.CompanionOnly,"304 no repeat prompt after restart");
+                }finally{f.Close();}
+            }
+        }
         internal static void CheckScreens(string folder,Action<bool,string> check){
             var screens=Screen.AllScreens;
             if(screens.Length<2){Console.WriteLine("SKIP cross-monitor checks: only one screen");return;}
@@ -675,6 +706,7 @@ namespace PawPing {
             string folder=Path.Combine(Path.GetTempPath(),"PawPing Tests "+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(folder);
             try{
+                Probe.CheckOnboarding(folder,Assert);
                 DesktopChecks(folder);
                 return PanelChecks(folder);
             }finally{Directory.Delete(folder,true);}

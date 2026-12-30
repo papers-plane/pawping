@@ -32,11 +32,33 @@ namespace PawPing {
         public bool IsForeground(IntPtr handle){return handle!=IntPtr.Zero && window==handle;}
         uint processId;
         public Prompt Request {get;private set;}
+        // Local identity only: not an AI task ID. The same card survives inconclusive samples.
+        static long nextRequest;
+        internal long RequestId {get;private set;}
+        internal bool HasRequest {get{return Request!=Prompt.None &&
+            (State==Signal.Waiting || State==Signal.Ending || State==Signal.Recovering);}}
+        // A reset may carry a dedupe hint, never a live Round, control or Delivery reference.
+        sealed class Previous {
+            internal IntPtr Window;
+            internal uint Process;
+            internal string Selection;
+            internal Prompt Kind;
+            internal bool WrittenOrUnknown;
+        }
+        Previous previous;
+        bool suppressPhone;
+        internal Round Restart(){
+            CancelQueued();
+            var next=new Round();
+            next.previous=HasRequest?new Previous{Window=window,Process=processId,Selection=selection,Kind=Request,
+                WrittenOrUnknown=suppressPhone || queued!=null && !queued.SafeToRetry}:previous;
+            return next;
+        }
         Delivery queued,repeat;
         string lastSkip;
         int idleSamples;
         long confirmSince,confirmedAt=-1;
-        public bool NeedsPhone(bool eligible){return eligible && State==Signal.Waiting && (queued==null || queued.SafeToRetry);}
+        public bool NeedsPhone(bool eligible){return eligible && State==Signal.Waiting && !suppressPhone && (queued==null || queued.SafeToRetry);}
         public bool NeedsRepeat(bool eligible,ReminderSettings rules,long now){
             // Only a positive first ACK can start a new interval. Never treat an uncertain send as a first ACK.
             if(!eligible || !rules.Repeat || State!=Signal.Waiting || queued==null ||
@@ -55,7 +77,10 @@ namespace PawPing {
         public void CancelQueued(){if(queued!=null)queued.Cancel();CancelRepeat();}
         void ResetDelivery(){CancelQueued();queued=repeat=null;lastSkip=null;}
         void SetPrompt(Prompt next){
-            if(next!=Request)ResetDelivery();
+            if(next!=Request){
+                ResetDelivery();suppressPhone=false;
+                RequestId=next==Prompt.None?0:System.Threading.Interlocked.Increment(ref nextRequest);
+            }
             Request=next;
         }
         long lostAt = -1;
@@ -67,6 +92,8 @@ namespace PawPing {
         public void Update(Reading r, long now) {
             Notify = WaitingNotice = NeedsRestore = false;
             Switched = Discontinuous = false;
+            var prior=previous;
+            if(r.State!=Signal.Unknown)previous=null;
             bool changedProcess=processId!=r.ProcessId;
             bool sameWindow = !changedProcess && window!=IntPtr.Zero && window==r.Window && now-last<=12000;
             // A missing sample is never positive evidence of either work or completion.
@@ -101,6 +128,10 @@ namespace PawPing {
                 if (start < 0) start = now;
                 WaitingNotice = State == Signal.Waiting && Request!=r.Request;
                 SetPrompt(r.Request);
+                if(WaitingNotice && prior!=null && window!=IntPtr.Zero && prior.Window==window &&
+                    prior.Process==processId && prior.Selection==selection && prior.Kind==Request){
+                    WaitingNotice=false;suppressPhone=prior.WrittenOrUnknown;
+                }
             }
             if (start < 0) return;
             Elapsed = now - start;

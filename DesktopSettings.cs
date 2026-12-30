@@ -61,6 +61,12 @@ namespace PawPing {
             }catch(IOException){}catch(UnauthorizedAccessException){}
             return new DesktopSettings();
         }
+        public DesktopSettings Snapshot(){return (DesktopSettings)MemberwiseClone();}
+        public void RestoreFrom(DesktopSettings v){
+            Percent=v.Percent;Mode=v.Mode;PeekWidth=v.PeekWidth;BodyWidth=v.BodyWidth;
+            SetupDone=v.SetupDone;CompanionOnly=v.CompanionOnly;Fade=v.Fade;
+            Display=v.Display;x=v.x;y=v.y;
+        }
         public void Save(string path){
             SettingsFile.Write(path,new[]{"PawPing:311",Percent.ToString(),Fade.ToString(),Display,x.ToString(),y.ToString(),((int)Mode).ToString(),PeekWidth.ToString(),BodyWidth.ToString(),SetupDone.ToString(),CompanionOnly.ToString()});
         }

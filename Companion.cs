@@ -68,7 +68,7 @@ namespace PawPing {
         readonly PetMotion motion=new PetMotion();
         readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
         Point down,origin;
-        bool dragging,hover,passThrough;
+        bool pressed,dragging,hover,passThrough;
         readonly DesktopSettings settings;
         readonly Action save;
 
@@ -111,7 +111,7 @@ namespace PawPing {
             playback.Tick+=PlaybackTick;
             VisibleChanged+=delegate{
                 if(Disposing || IsDisposed)return;
-                actor.Show(Visible,clock.ElapsedMilliseconds);
+                actor.Show(Visible && !reduced,clock.ElapsedMilliseconds);
                 if(!Visible){notice.Clear();paws.Hide();frames.Dispose();}
                 hover=false;UpdateOpacity();KeepAbove();Advance();ScheduleFrame();
             };
@@ -183,8 +183,20 @@ namespace PawPing {
             uint x,y;
             return GetDpiForMonitor(MonitorFromPoint(screen.Bounds.Location,2),0,out x,out y)==0 && x>0?(int)x:fallback;
         }
+        // WinForms can clamp a very small borderless form's height while creating
+        // its first HWND on a secondary monitor. Reapply the logical size there
+        // once the per-monitor window exists, without rewriting the saved position.
+        Screen initialScreen;
+        protected override void OnVisibleChanged(EventArgs e){
+            if(Visible && IsHandleCreated && initialScreen!=null){
+                var screen=initialScreen;initialScreen=null;
+                RestorePosition(screen,scale);
+            }
+            base.OnVisibleChanged(e);
+        }
         public void RestorePosition(Screen fallback,int dpi){
             var screen=Array.Find(Screen.AllScreens,s=>String.Equals(s.DeviceName,settings.Display,StringComparison.OrdinalIgnoreCase))??fallback;
+            if(!IsHandleCreated)initialScreen=screen;
             scale=MonitorDpi(screen,dpi);
             var target=settings.Restore(screen.DeviceName,screen.WorkingArea,scale);
             ArrangePet(target.Location,screen,Mode!=Posture.Sit && target.Bottom>=screen.WorkingArea.Bottom-2);
@@ -209,7 +221,7 @@ namespace PawPing {
             if(persist)RememberPosition();
         }
         public void SetMode(Posture next){
-            if(next!=Mode)actor.Show(Visible,clock.ElapsedMilliseconds);
+            if(next!=Mode)actor.Show(Visible && !reduced,clock.ElapsedMilliseconds);
             settings.Mode=next;
             var screen=Screen.FromRectangle(Bounds);var area=screen.WorkingArea;
             var size=Character.Measure(Mode,settings.Logical,scale,area.Size);
@@ -232,16 +244,25 @@ namespace PawPing {
         }
         protected override void OnMouseDown(MouseEventArgs e){
             base.OnMouseDown(e);if(e.Button!=MouseButtons.Left)return;
-            contact=e.Location;pressedAt=clock.ElapsedMilliseconds;down=Cursor.Position;origin=Location;dragging=false;Capture=true;
+            contact=e.Location;pressedAt=clock.ElapsedMilliseconds;down=Cursor.Position;origin=Location;dragging=false;Capture=true;pressed=Capture;
+        }
+        protected override void OnMouseCaptureChanged(EventArgs e){
+            base.OnMouseCaptureChanged(e);
+            if(!pressed || Capture)return;
+            pressed=false;
+            if(dragging && !IsDisposed && !Disposing){
+                dragging=false;UpdateOpacity();
+                RestorePosition(Screen.FromRectangle(Bounds),scale);
+            }
         }
         protected override void OnMouseMove(MouseEventArgs e){
-            base.OnMouseMove(e);if(!Capture || e.Button!=MouseButtons.Left)return;
+            base.OnMouseMove(e);if(!pressed || !Capture || e.Button!=MouseButtons.Left)return;
             var pos=Cursor.Position;int dx=pos.X-down.X,dy=pos.Y-down.Y;
             if(!dragging && Math.Max(Math.Abs(dx),Math.Abs(dy))>5*scale/96){dragging=true;UpdateOpacity();}
             if(dragging)Location=new Point(origin.X+dx,origin.Y+dy);
         }
         protected override void OnMouseUp(MouseEventArgs e){
-            base.OnMouseUp(e);if(e.Button!=MouseButtons.Left)return;Capture=false;
+            base.OnMouseUp(e);if(e.Button!=MouseButtons.Left || !pressed)return;pressed=false;Capture=false;
             if(!dragging){
                 long now=clock.ElapsedMilliseconds;
                 if(Performance.IsStroke(Mode,settings.Logical,Width,Height+Overlap,contact,now-pressedAt)){

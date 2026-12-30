@@ -20,7 +20,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
         state.setText(Receiver.status);
         java.util.List<Receiver.Row> rows=Receiver.rows(this);
         StringBuilder key=new StringBuilder("list");
-        for(Receiver.Row r:rows)key.append('|').append(r.slot).append(':').append(r.name).append(':').append(r.detail).append(r.saved).append(r.enabled);
+        for(Receiver.Row r:rows)key.append('|').append(r.slot).append(':').append(r.name).append(':').append(r.detail).append(r.saved).append(r.enabled).append(r.revision);
         if(drawn.equals(key.toString()))return;
         drawn=key.toString();computers.removeAllViews();
         if(rows.isEmpty())label(computers,"在电脑上打开「连接手机」，勾选「记住配对」后开启局域网配对。每台电脑扫码一次。",15);
@@ -34,20 +34,28 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
             label(card,r.detail,14);
             LinearLayout actions=new LinearLayout(this);card.addView(actions);
             action(actions,"改名",v->rename(r));
-            if(r.saved)action(actions,r.enabled?"暂停":"恢复",v->{
+            if(r.replacing)action(actions,"取消替换",v->{
+                try{if(current(r))Receiver.remove(this,r,false);}catch(Exception e){toast("未能取消，请检查连接状态");}render();
+            });
+            else if(r.saved)action(actions,r.enabled?"暂停":"恢复",v->{
                 try{
-                    if(r.enabled)Receiver.remove(this,r.slot,false);
-                    else if(new SavedPair(this,r.slot).enable(true))Receiver.restore(this);
-                    else toast("恢复失败");
+                    if(!current(r))return;
+                    if(r.enabled)Receiver.remove(this,r,false);
+                    else if(!Receiver.resume(this,r))toast("恢复失败");
                 }catch(Exception e){toast("未能保存暂停状态");}
                 render();
             });
             action(actions,r.saved?"忘记":"断开",v->new AlertDialog.Builder(this).setTitle("移除「"+r.name+"」？")
                 .setMessage("只移除手机上的这一台。要让旧二维码失效，请在相应电脑上撤销配对。")
                 .setNegativeButton("取消",null).setPositiveButton("确定移除",(d,w)->{
-                    try{Receiver.remove(this,r.slot,true);}catch(Exception e){toast("移除失败，请重试");}render();
+                    try{if(current(r))Receiver.remove(this,r,true);}catch(Exception e){toast("移除失败，请重试");}render();
                 }).show());
         }
+    }
+    boolean current(Receiver.Row expected){
+        for(Receiver.Row r:Receiver.rows(this))if(r.slot==expected.slot && r.revision.equals(expected.revision)
+            && r.replacing==expected.replacing && r.enabled==expected.enabled)return true;
+        toast("电脑记录已变化，请重新选择");render();return false;
     }
     void action(LinearLayout row,String text,View.OnClickListener click){
         Button b=new Button(this,null,android.R.attr.borderlessButtonStyle);b.setText(text);b.setTextColor(0xff185f54);b.setOnClickListener(click);
@@ -61,6 +69,7 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String name=input.getText().toString().trim();
             if(name.isEmpty() || name.matches(".*[\\p{Cc}\\p{Cf}].*")){input.setError("请输入有效名称");return;}
+            if(!current(row)){dialog.dismiss();return;}
             if(!Receiver.rename(this,row.slot,name)){input.setError("名称重复或保存失败");return;}
             dialog.dismiss();render();
         });
@@ -134,14 +143,36 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
                 try{new Link(code).socket.close();}catch(Exception bad){toast("请扫 PawPing 局域网配对码");next+=2000;return;}
                 release();
                 if(code.startsWith("PP2|"))new AlertDialog.Builder(this).setTitle("记住这台电脑？")
-                    .setMessage("仅限可信电脑。首次连接成功后加密保存配对，开机后尝试重连，并向电脑报告通知、勿扰和声振限制。可随时暂停或忘记。")
+                    .setMessage("仅限可信电脑。首次连接成功后加密保存，开机后尝试重连，并报告通知、勿扰和声振限制。原电脑重配请先暂停旧记录，再选择替换。")
+                    .setNeutralButton("替换已暂停电脑",(d,w)->chooseReplacement(code))
                     .setNegativeButton("取消",null).setPositiveButton("记住并连接",(d,w)->connect(code)).show();
                 else connect(code);
             });camera.startPreview();
         }catch(Exception ex){release();toast("无法打开摄像头，请检查相机权限");}
     }
     void release(){scanning=false;if(camera!=null){camera.setPreviewCallback(null);camera.release();camera=null;}options.setVisibility(View.VISIBLE);preview.setVisibility(View.GONE);}
-    void connect(String code){startForegroundService(new Intent(this,Receiver.class).putExtra("pair",code));}
+    void chooseReplacement(String code){
+        java.util.List<Receiver.Row> rows=new java.util.ArrayList<>();
+        for(Receiver.Row r:Receiver.rows(this))if(r.saved && !r.enabled && !r.replacing)rows.add(r);
+        if(rows.isEmpty()){toast("请先暂停要替换的电脑，再重新扫码");return;}
+        String[] labels=new String[rows.size()];for(int i=0;i<labels.length;i++)labels[i]=rows.get(i).name;
+        new AlertDialog.Builder(this).setTitle("选择旧电脑 · 不会自动按 IP 合并")
+            .setNegativeButton("取消",null).setItems(labels,(dialog,index)->{
+                Receiver.Row old=rows.get(index);
+                new AlertDialog.Builder(this).setTitle("替换「"+old.name+"」？")
+                    .setMessage("请确认新码来自同一台可信电脑。连接成功才替换旧配对并恢复接收，保留名称。其他电脑不变。")
+                    .setNegativeButton("取消",null).setPositiveButton("替换并恢复",(d,w)->{
+                        if(current(old))connect(code,old);
+                    }).show();
+            }).show();
+    }
+    void connect(String code){connect(code,null);}
+    void connect(String code,Receiver.Row old){
+        Intent service=new Intent(this,Receiver.class).putExtra("pair",code);
+        if(old!=null)service.putExtra("replace",old.slot).putExtra("revision",old.revision);
+        try{startForegroundService(service);}
+        catch(IllegalStateException|SecurityException denied){toast("无法启动连接，请检查权限后重试");}
+    }
     public void onResume(){super.onResume();Receiver.restore(this);diagnostics.setText(Alerts.describe(this));handler.post(refresh);}
     public void onPause(){handler.removeCallbacks(refresh);release();super.onPause();}
     public void onSurfaceTextureAvailable(SurfaceTexture t,int w,int h){open();}

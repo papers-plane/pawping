@@ -52,9 +52,12 @@ final class Alerts {
         NotificationChannel c=channel(nm);
         if(!nm.areNotificationsEnabled()||c.getImportance()==0)return false;
         PendingIntent open=PendingIntent.getActivity(ctx,0,new Intent(ctx,Main.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+        // A redacted lock-screen version contains neither the PC alias nor the app or event.
+        Notification redacted=new Notification.Builder(ctx,c.getId()).setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("PawPing").setContentText("收到电脑提醒，请解锁查看").build();
         nm.notify(tag,2,new Notification.Builder(ctx,c.getId()).setSmallIcon(android.R.drawable.ic_dialog_info)
             .setCategory(Notification.CATEGORY_REMINDER).setContentTitle(title).setContentText(text)
-            .setContentIntent(open).setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).build());
+            .setContentIntent(open).setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(redacted).setAutoCancel(true).build());
         return true;
     }
 }

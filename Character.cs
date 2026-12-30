@@ -44,7 +44,9 @@ namespace PawPing {
             using(var band=sprite.Clone(new Rectangle(0,sprite.Height-overlap,sprite.Width,overlap),PixelFormat.Format32bppPArgb))AlphaWindow.Show(this,band,alpha);
         }
     }
-    static class AlphaWindow {
+    static partial class AlphaWindow {
+        // Implemented only by the standalone visual fixture. Omits the call entirely in production.
+        static partial void LayerPresented(Form window,Bitmap image);
         [StructLayout(LayoutKind.Sequential,Pack=1)] struct Blend { public byte Op,Flags,Alpha,Format; }
         [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
         [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
@@ -59,6 +61,7 @@ namespace PawPing {
                 var blend=new Blend{Alpha=alpha,Format=1};var pos=window.Location;var size=image.Size;var zero=Point.Empty;
                 bool ok=UpdateLayeredWindow(window.Handle,IntPtr.Zero,ref pos,ref size,dc,ref zero,0,ref blend,2);
                 if(!ok)Console.WriteLine("Layer error: "+Marshal.GetLastWin32Error());
+                else LayerPresented(window,image);
                 return ok;
             }finally{
                 if(old!=IntPtr.Zero)SelectObject(dc,old);

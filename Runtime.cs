@@ -12,9 +12,9 @@ using Timer=System.Windows.Forms.Timer;
 [assembly:AssemblyTitle("PawPing")]
 [assembly:AssemblyProduct("PawPing")]
 [assembly:AssemblyDescription("桌面伙伴 · AI 工作提醒")]
-[assembly:AssemblyVersion("0.14.0.3")]
-[assembly:AssemblyFileVersion("0.14.0.3")]
-[assembly:AssemblyInformationalVersion("0.14.0-visual.3")]
+[assembly:AssemblyVersion("0.14.0.4")]
+[assembly:AssemblyFileVersion("0.14.0.4")]
+[assembly:AssemblyInformationalVersion("0.14.0-visual.4")]
 
 namespace PawPing {
     // All bookkeeping runs on the UI thread. Only the potentially blocking UIA read runs on an MTA worker.
@@ -89,7 +89,8 @@ namespace PawPing {
             if(restoreOnChange)RestorePair();
             for(int i=0;i<2;i++){
                 int index=i;
-                samplers[i]=new Sampler(()=>Sensor.Read(Apps[index]),r=>Apply(index,r,clock.ElapsedMilliseconds));
+                samplers[i]=new Sampler(()=>isolated?new Reading(Signal.Offline,"隔离测试",IntPtr.Zero):Sensor.Read(Apps[index]),
+                    r=>Apply(index,r,clock.ElapsedMilliseconds));
                 samplers[i].Restart(EnabledSource(i));
             }
         }
@@ -119,14 +120,15 @@ namespace PawPing {
             Status(restoreOnChange?"原网卡或地址不可用，等待原网络恢复":"网络已变化，临时配对已停止");
             if(page==Page.Phone){OpenPhone();Arrange();}
         }
-        static int RunDesktop(string[] args){
+        internal static int RunDesktop(string[] args,string sandbox=null){
             string name;
             using(var identity=WindowsIdentity.GetCurrent())name=@"Local\PawPing.Open."+identity.User.Value;
+            if(sandbox!=null)name+=".Test."+Path.GetFileName(sandbox);
             bool first;
             // The event itself is the lifetime marker. A signal arriving before Shown stays pending.
             using(var open=new EventWaitHandle(false,EventResetMode.AutoReset,name,out first)){
                 if(!first){open.Set();return 0;}
-                using(var form=new Probe(Array.IndexOf(args,"--no-restore")<0,Array.IndexOf(args,"--panel")<0)){
+                using(var form=new Probe(Array.IndexOf(args,"--no-restore")<0,Array.IndexOf(args,"--panel")<0,sandbox)){
                     RegisteredWaitHandle listener=null;
                     form.Shown+=delegate{
                         if(Array.IndexOf(args,"--settings")>=0)form.ShowSettings(0);

@@ -39,9 +39,10 @@ public class Receiver extends Service {
     }
     private synchronized boolean has(int slot){return peers.containsKey(slot);}
     static final class Row {
-        final int slot;final String name,detail;final boolean saved,enabled;
+        final int slot;final String name,detail,revision;final boolean saved,enabled,replacing;
         Row(SavedPair s,Peer p){
             slot=s.slot;saved=s.exists();enabled=s.enabled();name=p==null?s.name():p.name;
+            revision=s.revision();replacing=p!=null && p.replacement!=null;
             detail=p!=null?p.detail:enabled?"等待恢复":"已暂停";
         }
     }
@@ -69,12 +70,27 @@ public class Receiver extends Service {
             return true;
         }
     }
-    static void remove(Context c,int slot,boolean forget) throws Exception {
-        SavedPair s=new SavedPair(c,slot);
-        if(active!=null)active.detach(slot);
-        if(s.exists()){
-            if(forget)s.forget();else if(!s.enable(false))throw new IOException();
+    static boolean resume(Context c,Row selected){
+        SavedPair s=new SavedPair(c,selected.slot);
+        if(!s.exists() || s.enabled() || !s.revision().equals(selected.revision) || active!=null && active.has(selected.slot))return false;
+        if(!s.enable(true))return false;
+        restore(c);return true;
+    }
+    // Re-check while holding the same lock as connected(): a late UI cancellation must
+    // not pause or delete the newly authenticated generation.
+    static void remove(Context c,Row row,boolean forget)throws Exception{
+        Receiver service=active;
+        synchronized(service!=null?service:Receiver.class){
+            SavedPair s=new SavedPair(c,row.slot);
+            if(!row.revision.equals(s.revision()) || s.enabled()!=row.enabled)throw new IOException("Slot changed");
+            remove(c,row.slot,forget);
         }
+    }
+    private static void remove(Context c,int slot,boolean forget) throws Exception {
+        SavedPair s=new SavedPair(c,slot);
+        if(s.exists() && !forget && !s.enable(false))throw new IOException();
+        if(active!=null)active.detach(slot);
+        if(s.exists() && forget)s.forget();
         Alerts.clearDevice(c,slot);
     }
     private synchronized void detach(int slot){
@@ -96,9 +112,9 @@ public class Receiver extends Service {
             SavedPair s=new SavedPair(this,slot);
             if(!s.enabled() || peers.containsKey(slot))continue;
             try{startPeer(s,s.read(),s.name());}
-            catch(Exception e){s.enable(false);notice(s.name()+" 配对不可读，请忘记后重扫");}
+            catch(Exception e){s.enable(false);notice(s.name()+" 配对暂不可读，请重试或替换配对");}
         }
-        if(scan!=null)try{add(scan);}catch(Exception e){notice("配对码无效，请重新扫码");}
+        if(scan!=null)try{add(scan,i.getIntExtra("replace",-1),i.getStringExtra("revision"));}catch(Exception e){notice("配对码无效，请重新扫码");}
         if(peers.isEmpty()){active=null;stopSelf(id);status="尚未连接";return START_NOT_STICKY;}
         summary();
         for(Peer p:peers.values())if(p.remember)return START_STICKY;
@@ -108,7 +124,15 @@ public class Receiver extends Service {
     private static byte[] identity(String data) throws IOException {
         Link l=new Link(data);l.socket.close();return l.pin;
     }
-    private void add(String data) throws Exception {
+    private void add(String data,int replace,String revision) throws Exception {
+        SavedPair target=null;
+        if(replace!=-1){
+            target=new SavedPair(this,replace);
+            if(!data.startsWith("PP2|") || !target.exists() || target.enabled() || peers.containsKey(replace)
+                    || !target.revision().equals(revision)){
+                notice("原电脑记录已变化，请暂停后重新选择");return;
+            }
+        }
         byte[] pin=identity(data);SavedPair free=null;
         Set<String> names=new HashSet<>();
         for(int i=0;i<SavedPair.LIMIT;i++){
@@ -117,9 +141,14 @@ public class Receiver extends Service {
             names.add(p!=null?p.name:s.name());
             byte[] known;
             try{known=p!=null?p.pin:identity(s.read());}catch(Exception bad){continue;}
-            if(Arrays.equals(known,pin)){
+            if(Arrays.equals(known,pin) || (p!=null && p.replacement!=null && Arrays.equals(identity(s.read()),pin))){
                 notice(p!=null?"这台电脑已在列表中":"这台电脑已暂停，请点恢复");return;
             }
+        }
+        if(target!=null){
+            Peer candidate=new Peer(target,data,target.name());
+            candidate.replacement=revision;candidate.detail="验证替换中 · 原配对仍暂停";
+            peers.put(replace,candidate);candidate.thread.start();return;
         }
         if(free==null){notice("最多 8 台，请先移除不再使用的电脑");return;}
         int n=free.slot+1;while(names.contains("电脑 "+n))n++;
@@ -133,15 +162,30 @@ public class Receiver extends Service {
         final SavedPair store;final String data;final boolean remember;final byte[] pin;
         final Thread thread;String name,detail="连接中";Link live;
         boolean online,rejected;
+        String replacement; // only while a user-confirmed replacement awaits its first authenticated handshake
         Peer(SavedPair s,String code,String label)throws IOException{
             store=s;name=label;data=code;remember=data.startsWith("PP2|");pin=identity(data);
             thread=new Thread(this,"pawping-link-"+s.slot);
         }
         boolean current(){return peers.get(store.slot)==this;}
         void close(){thread.interrupt();if(live!=null)try{live.socket.close();}catch(IOException ignored){}}
+        private void abandonReplacement(final String message){
+            close();
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(()->{
+                synchronized(Receiver.this){
+                    if(!current())return;
+                    detach(store.slot);notice(message);
+                }
+            });
+        }
         public void connected(){
             synchronized(Receiver.this){
                 if(!current())return;
+                if(replacement!=null){
+                    try{store.replace(data,replacement);}
+                    catch(Exception error){abandonReplacement("保存替换失败，原配对仍暂停");return;}
+                    replacement=null;
+                }
                 online=true;rejected=false;detail=remember?"在线":"在线 · 临时";
                 if(remember && !store.exists())try{store.save(data,name);}
                 catch(Exception e){detail="在线 · 保存失败，仅本次有效";}
@@ -150,7 +194,7 @@ public class Receiver extends Service {
         }
         public void event(String app,String text)throws IOException{
             synchronized(Receiver.this){
-                if(!current())throw new IOException();
+                if(!current() || !online || replacement!=null)throw new IOException();
                 try{rejected=!Alerts.post(Receiver.this,"pc"+store.slot+":"+app,name+" · "+app,text);}
                 catch(SecurityException denied){rejected=true;}
                 if(rejected && !remember)throw new IOException();
@@ -168,6 +212,10 @@ public class Receiver extends Service {
                 }catch(Exception ignored){}finally{if(l!=null)try{l.socket.close();}catch(IOException ignored){}}
                 synchronized(Receiver.this){
                     if(!current())return;
+                    if(replacement!=null){
+                        if(!Thread.currentThread().isInterrupted())abandonReplacement("新连接验证失败，原配对仍暂停");
+                        return;
+                    }
                     if(online)delay=2;
                     online=false;live=null;detail="离线 · 自动重试";summary();
                 }

@@ -64,7 +64,7 @@ namespace PawPing {
             if(quiet){if(!wasQuiet)Stop();return;}
             if(suspended){if(!wasPaused){mergedUntil=-1;Sleep(now,false);}return;}
             if(pose==Mood.Attention){if(old!=Mood.Attention && !wasQuiet)Start(Gesture.Wait,now);return;}
-            if(complete && now>=mergedUntil){mergedUntil=now+5000;Start(Gesture.Look,now);return;}
+            if(complete && now>=mergedUntil){mergedUntil=now+Pending.MergeMs;Start(Gesture.Look,now);return;}
             if(old==Mood.Attention || wasQuiet){Sleep(now,false);return;}
             if(pose==Mood.Work && old!=Mood.Work){if(Active!=Gesture.Look && Active!=Gesture.Listen)Start(Gesture.Listen,now);return;}
             if(pose==Mood.Rest && old!=Mood.Rest && Active!=Gesture.Look)Sleep(now,false);

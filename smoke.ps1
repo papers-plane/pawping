@@ -28,13 +28,26 @@ public static class LocalTest {
         return false;
     }
     // MainWindowHandle may be zero when minimized or refer to the always-on-top pet.
-    public static IntPtr Panel(int processId){
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left,Top,Right,Bottom; }
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd,out Rect rect);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr mode);
+    public static void Press(IntPtr h,int x,int y){
+        var before=SetThreadDpiAwarenessContext((IntPtr)(-4));
+        try {
+            Rect r;
+            if(!GetClientRect(h,out r) || r.Right<1 || r.Bottom<1)throw new Exception("No settings client area");
+            int cx=(int)Math.Round(x*r.Right/1054.0),cy=(int)Math.Round(y*r.Bottom/666.0);
+            var point=(IntPtr)(cx+(cy<<16));
+            SendMessage(h,0x201,(IntPtr)1,point);SendMessage(h,0x202,IntPtr.Zero,point);
+        } finally { if(before!=IntPtr.Zero)SetThreadDpiAwarenessContext(before); }
+    }
+    public static IntPtr Panel(int processId,bool settings=false){
         IntPtr result=IntPtr.Zero;
         EnumWindows(delegate(IntPtr hwnd,IntPtr param){
             int pid;GetWindowThreadProcessId(hwnd,out pid);
             if(pid==processId){
                 var title=new StringBuilder(160);GetWindowText(hwnd,title,title.Capacity);
-                if(title.ToString().StartsWith("PawPing  ",StringComparison.Ordinal)){result=hwnd;return false;}
+                if(settings ? title.ToString()=="PawPing · 设置" && IsWindowVisible(hwnd) : title.ToString().StartsWith("PawPing  ",StringComparison.Ordinal)){result=hwnd;return false;}
             }
             return true;
         },IntPtr.Zero);
@@ -42,12 +55,13 @@ public static class LocalTest {
     }
 }
 '@
-$exe=Join-Path $PSScriptRoot 'bin\PawPing-0.14.0-visual.3.exe'
-$existing=$null
-if([Threading.EventWaitHandle]::TryOpenExisting(('Local\PawPing.Open.'+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value),[ref]$existing)){
-  $existing.Dispose();throw 'Close the existing instance before this test'
-}
-$p=Start-Process $exe -ArgumentList '--panel','--no-restore' -WindowStyle Normal -PassThru
+& (Join-Path $PSScriptRoot 'build.cmd') smoke
+if($LASTEXITCODE){throw 'Smoke host build failed'}
+$exe=Join-Path $PSScriptRoot 'bin\SmokeHost.exe'
+$run=[guid]::NewGuid().ToString('N')
+$profilePath=Join-Path ([IO.Path]::GetTempPath()) "PawPingSmoke-$run"
+$null=New-Item -ItemType Directory -Path $profilePath
+$p=Start-Process $exe -ArgumentList $run -WindowStyle Normal -PassThru
 try {
   [void]$p.WaitForInputIdle(5000)
   $limit=[DateTime]::UtcNow.AddSeconds(8)
@@ -108,7 +122,7 @@ try {
   [void][LocalTest]::ShowWindowAsync($handle,6)
   Start-Sleep -Milliseconds 400
   if([LocalTest]::IsWindowVisible($handle)){throw 'First panel did not hide'}
-  $second=Start-Process $exe -ArgumentList '--no-restore' -PassThru
+  $second=Start-Process $exe -ArgumentList $run -PassThru
   try {
     if(!$second.WaitForExit(5000) -or $second.ExitCode -ne 0){throw 'Second process did not exit'}
     $deadline=[DateTime]::UtcNow.AddSeconds(4)
@@ -126,7 +140,18 @@ try {
   }
   Click-Button '暂停监控'
   [void](Button-ByLabel '继续监控')
-  Click-Button '提醒设置'
+  Click-Button '设置'
+  $deadline=[DateTime]::UtcNow.AddSeconds(4)
+  do {
+    $view=[LocalTest]::Panel($p.Id,$true)
+    if($view -ne [IntPtr]::Zero){break}
+    Start-Sleep -Milliseconds 75
+  } while([DateTime]::UtcNow -lt $deadline)
+  if($view -eq [IntPtr]::Zero){throw 'Six-page settings window not found'}
+  # Custom-drawn controls: sidebar > 消息提醒 > 更多提醒设置. Only target our own HWND.
+  [LocalTest]::Press($view,80,197)
+  [LocalTest]::Press($view,933,611)
+  if([LocalTest]::IsWindowVisible($view)){throw 'Advanced settings did not close the surface'}
   Click-Button '测试本机提醒'
   Click-Button '返回'
   Click-Button '继续监控'
@@ -134,7 +159,7 @@ try {
   Click-Button '活动记录'
   $list=@(Visible-Controls | Where-Object {$_.Current.ClassName -like '*LISTBOX*'})
   if($list.Count -ne 1){throw 'Event list not found'}
-  foreach($line in '监控已暂停','测试 · 已请求本机提醒：本机通知测试，不是真实任务','重新监控，不补发旧通知'){
+  foreach($line in '手动暂停','测试 · 已请求本机提醒：本机通知测试，不是真实任务','重新监控，不补发旧通知'){
     if(![LocalTest]::HasEvent($list[0].Current.NativeWindowHandle,$line)){throw "Missing event: $line"}
   }
   Click-Button '返回'
@@ -154,6 +179,7 @@ try {
     if($panel -ne [IntPtr]::Zero){[void][LocalTest]::PostMessage($panel,16,0,0)}
     if(!$p.WaitForExit(5000)){Write-Error 'Panel did not exit after WM_CLOSE'}
   }
+  if($p.HasExited){Remove-Item -LiteralPath $profilePath -Recurse -Force}
 }
 if($p.ExitCode -ne 0){throw "Panel exit code: $($p.ExitCode)"}
 'PASS panel closed and process exited'

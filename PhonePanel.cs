@@ -10,6 +10,8 @@ namespace PawPing {
         sealed class NetworkChoice {
             internal readonly IPAddress Address;
             readonly string name;
+            internal readonly string Adapter;
+            public NetworkChoice(NetworkInterface nic,IPAddress ip):this(nic.Name,ip){Adapter=nic.Id;}
             public NetworkChoice(string adapter,IPAddress ip){name=adapter;Address=ip;}
             public override string ToString(){return name+"   ·   "+Address;}
         }
@@ -18,9 +20,14 @@ namespace PawPing {
         readonly PictureBox qr=new PictureBox{SizeMode=PictureBoxSizeMode.Zoom,AccessibleName="配对二维码，请勿分享",BackColor=Color.White};
         readonly Label stepTitle=new Label(),stepHelp=new Label(),pairHint=new Label(),linkStatus=new Label();
         readonly PanelButton toggle=new PanelButton("开启局域网配对",Mark.None,true),retry=new PanelButton("重试原地址"),send=new PanelButton("发一条手机测试");
+        const int QrLifetime=60000;
+        readonly Timer legacyQrTimer=new Timer{Interval=QrLifetime};
+        Lan legacyQrOwner;
         PhoneStage stage;
         string lastPhoneEvent="";
         void SetupPhone(){
+            legacyQrTimer.Tick+=delegate{ClearQr();Arrange();};
+            Disposed+=delegate{legacyQrTimer.Dispose();};
             toggle.Name="PairButton";ips.Name="Network";remember.Name="Remember";retry.Name="RetryButton";send.Name="SendButton";
             toggle.Click+=delegate{
                 if(lan!=null || profile.Exists){
@@ -30,8 +37,11 @@ namespace PawPing {
                     RevokePair();
                 }else{
                     var choice=ips.SelectedItem as NetworkChoice;
-                    if(choice==null){OpenPhone();Arrange();return;}
-                    try{StartLan(choice.Address,remember.Checked);}
+                    if(choice==null || suspended || exiting){OpenPhone();Arrange();return;}
+                    try{
+                        if(choice.Adapter!=null && PairStore.Adapter(choice.Address)!=choice.Adapter)throw new NetworkInformationException();
+                        StartLan(choice.Address,remember.Checked);RevealLegacyCode();
+                    }
                     catch(Exception){
                         const string problem="无法开启配对，请检查网络或更换地址";
                         Log(problem);linkStatus.Text=problem;
@@ -39,7 +49,9 @@ namespace PawPing {
                 }
             };
             retry.Click+=delegate{
-                if(lan==null && profile.Exists){networkTimer.Stop();retryIndex=0;restoreOnChange=true;RestorePair();}
+                if(stage==PhoneStage.Scan){
+                    if(qr.Image!=null){ClearQr();Arrange();}else RevealLegacyCode();
+                }else if(lan==null && profile.Exists){networkTimer.Stop();retryIndex=0;restoreOnChange=true;RestorePair();}
                 else {OpenPhone();Arrange();}
             };
             send.Click+=delegate{
@@ -49,6 +61,7 @@ namespace PawPing {
             ShowPhone(PhoneStage.Start,0);
         }
         void RevokePair(){
+            ConcealPairCode();
             restoreOnChange=false;networkTimer.Stop();
             var old=lan;lan=null;if(old!=null)old.Dispose();
             ClearCompletions();
@@ -60,16 +73,39 @@ namespace PawPing {
         }
         void OpenPhone(){
             if(lan==null && !profile.Exists){
+                var previous=ips.SelectedItem as NetworkChoice;
                 ips.Items.Clear();
                 try{
                     foreach(var nic in NetworkInterface.GetAllNetworkInterfaces())if(nic.OperationalStatus==OperationalStatus.Up)
-                        foreach(var a in nic.GetIPProperties().UnicastAddresses)if(Lan.Private(a.Address))ips.Items.Add(new NetworkChoice(nic.Name,a.Address));
+                        foreach(var a in nic.GetIPProperties().UnicastAddresses)if(Lan.Private(a.Address))ips.Items.Add(new NetworkChoice(nic,a.Address));
                 }catch(NetworkInformationException){ips.Items.Clear();}
-                if(ips.Items.Count>0)ips.SelectedIndex=0;
+                // Never pick the first adapter, including after DHCP changes or a refresh.
+                ips.SelectedIndex=-1;
+                if(previous!=null)foreach(NetworkChoice candidate in ips.Items)
+                    if(previous.Adapter==candidate.Adapter && previous.Address.Equals(candidate.Address)){ips.SelectedItem=candidate;break;}
             }
             RefreshPhone();
         }
+        bool CanRevealQr(Lan owner,Form view){
+            return owner!=null && owner==lan && !owner.Paired && !owner.Connected && !suspended && !exiting
+                && !view.IsDisposed && view.Visible && view.WindowState!=FormWindowState.Minimized;
+        }
+        void ConcealPairCode(){
+            ClearQr();
+            if(settingsView!=null && !settingsView.IsDisposed)settingsView.ConcealCode();
+        }
+        void RevealLegacyCode(){
+            var owner=lan;
+            if(page!=Page.Phone || stage!=PhoneStage.Scan || !CanRevealQr(owner,this))return;
+            ConcealPairCode();
+            try{
+                qr.Image=PairBitmap(owner.Pair);legacyQrOwner=owner;legacyQrTimer.Start();retry.Text="隐藏二维码";
+                Arrange();
+            }catch(Exception){ClearQr();linkStatus.Text="二维码生成失败，请重试";}
+        }
         void ClearQr(){
+            legacyQrTimer.Stop();legacyQrOwner=null;
+            if(stage==PhoneStage.Scan)retry.Text="显示二维码";
             var image=qr.Image;qr.Image=null;if(image!=null)image.Dispose();
         }
         void Status(string message){
@@ -79,12 +115,9 @@ namespace PawPing {
         void RefreshPhone(){
             var state=lan==null?(profile.Exists?PhoneStage.Retry:PhoneStage.Start):lan.Connected?PhoneStage.Online:
                 lan.Remembered && lan.Paired?PhoneStage.Reconnect:PhoneStage.Scan;
+            if(page!=Page.Phone || state!=PhoneStage.Scan || !CanRevealQr(legacyQrOwner,this))ClearQr();
+            if(settingsView!=null && !settingsView.IsDisposed)settingsView.ValidateCode();
             ShowPhone(state,lan==null?0:lan.Restrictions);
-            if(page!=Page.Phone || state!=PhoneStage.Scan)ClearQr();
-            else if(qr.Image==null && lan!=null){
-                try{qr.Image=PairBitmap(lan.Pair);}
-                catch(Exception){linkStatus.Text="二维码生成失败，请停止配对后重试";}
-            }
         }
         static string Restrictions(int flags){
             if((flags&1)!=0)return "通知已关闭";
@@ -115,7 +148,8 @@ namespace PawPing {
             }else if(state==PhoneStage.Scan){
                 stepTitle.Text=disconnected?"等待手机重连":"2   用手机扫描二维码";
                 stepHelp.Text=disconnected?"请检查手机网络。临时配对失效后，可在手机端重新扫码。":"打开手机 PawPing，点「扫码添加电脑」，允许通知和相机权限。";
-                pairHint.Text="二维码是连接凭据，请勿截图或分享。";
+                retry.Text=qr.Image==null?"显示二维码":"隐藏二维码";
+                pairHint.Text=disconnected?"重配请先撤销原连接。":"二维码 60 秒后隐藏，请勿截图或分享。";
             }else{
                 retry.Text="重试原地址";
                 stepTitle.Text=online?"3   已连接，试试手机提醒":name;
@@ -138,7 +172,9 @@ namespace PawPing {
                 Put(retry,pad,bottom,103,39);Put(toggle,w-pad-159,bottom,159,39);
             }else if(stage==PhoneStage.Scan){
                 int side=Math.Min(256,Math.Min(inner,bottom-194));
-                Put(qr,(w-side)/2,146,side,side);Put(pairHint,pad,147+side,inner,25);
+                if(qr.Image!=null)Put(qr,(w-side)/2,146,side,side);
+                if(lan==null || !lan.Paired)Put(retry,pad,bottom,137,39);
+                Put(pairHint,pad,147+side,inner,25);
                 Put(linkStatus,pad,172+side,inner,bottom-172-side);Put(toggle,w-pad-159,bottom,159,39);
             }else{
                 Put(pairHint,pad,161,inner,65);Put(linkStatus,pad,239,inner,70);
