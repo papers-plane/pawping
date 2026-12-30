@@ -1,3 +1,7 @@
+# R3.1 本地审查入口
+
+当前目标是 `feature/pp014-r31-stability`，直接基线 `1079faf8fffa30342d83e89ab94bdd7ae334e15d`。核实当前 SHA、`git diff 1079faf HEAD`，Windows 0.14.0-visual.4、Android 0.13.1 (9)。先看 TESTING.md 新增入口和下方原审查清单；旧的文件行号、版本、命令只适用于 R3。R4 原型不在产品构建中。
+
 # R3 只读审查入口
 
 **不要只看默认分支。** 目标分支是 `feature/pp014-settings-r3`，基线为 `9f4ab48c59bbc694760c0b5a88e623aa8d39c072`。审查时先解析目标 SHA 并固定到该提交，避免分支移动导致行号变化。检查 `build.cmd` 中版本为 `0.14.0-visual.3`、`android/AndroidManifest.xml` 为 `0.13.0`，并确认存在 `SettingsSurface.cs`。如果无法查看源码，请说明访问限制，不能根据说明文档推断已实现。

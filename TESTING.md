@@ -1,3 +1,32 @@
+# R3.1 验证入口
+
+基线 1079faf；本地分支 feature/pp014-r31-stability。先设 QR_DLL、JDK17、ZXING_CORE，Windows 交互桌面一次只跑一个窗口套件。测试只写临时配置，发本机测试通知，网络仅用回环。建议在仓库根目录、全新构建目录内执行：
+
+```powershell
+.\build.cmd
+if ($LASTEXITCODE) { throw 'Build failed' }
+.\bin\PawPing-0.14.0-visual.4.exe --test | Out-Host
+if ($LASTEXITCODE) { throw 'Self test failed' }
+foreach ($t in 'window-tests','monitor-tests','surface-tests','qr-tests','reliability') {
+  .\build.cmd $t
+  if ($LASTEXITCODE) { throw $t }
+}
+.\bin\WindowTests-0.14.0-visual.4.exe
+.\bin\WindowTests-0.14.0-visual.4.exe --screens
+.\bin\R31MonitorTests-0.14.0-visual.4.exe
+.\bin\SurfaceTests-0.14.0-visual.4.exe (Join-Path $env:TEMP ([guid]::NewGuid().ToString('N')))
+.\bin\QrRegression-0.14.0-visual.4.exe
+.\bin\ReliabilityTests-0.14.0-visual.4.exe
+.\smoke.ps1
+node android/check.js $env:JDK17
+node android/pair-check.js --compile-only $env:QR_DLL
+node android/pair-check.js --loopback $env:JDK17 $env:ZXING_CORE $env:QR_DLL
+.\pack-windows.ps1
+.\check-setup.ps1
+```
+
+本机：主程序 91、WindowTests 192、三屏 24、监控 43、UI 导出 46、二维码 8、可靠性 9 组、smoke 4 组；Android 诊断 12、服务替身 19、配对编译 1、双主机回环 3。各程序退出码须分别核对。原测试中的自动亮码和仅本次生效两处预期已替换为主动亮码和写入失败必须还原，并保留正向显示、恢复保存检查。smoke 使用独立入口；无真实 AI、日用配对、系统热键或用户开机项。显示器 120/144/192 DPI 不等于热插拔。安装检查调用真实安装方法至临时目录而非点击安装 UI。物理 Android、真实通知、旧版同签名升级仍须复测。下文原记录保留供比较，不代表现状。
+
 # R3 验证记录
 
 测试对象：Windows `0.14.0-visual.3` 试用版及 Android `0.13.0` 源码。记录来自本轮开发与公开前检查，不代表每个新提交都已通过 CI。未提交个人桌面截图、临时凭据、配对码、设备标识或本地测试日志。

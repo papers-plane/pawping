@@ -2,11 +2,11 @@
 
 一只可以单独陪伴，也能帮你看着 AI 工作状态的 Windows 桌宠。离开电脑后，可以把提醒发到同一可信局域网内的 Android 手机。
 
-**审查版本：`feature/pp014-settings-r3`，Windows `0.14.0-visual.3` + Android `0.13.0`。** 这是开发试用分支，不是正式发行版。`main`、`feature/lan-android` 和旧 Releases 不是本版；版本号也不代表本分支早于或晚于其他产品线。请从 [REVIEW.md](REVIEW.md) 开始审查，并记录实际提交 SHA。
+**审查版本：`feature/pp014-r31-stability`，Windows `0.14.0-visual.4` + Android `0.13.1`。** 这是开发试用分支，不是正式发行版。`main`、`feature/lan-android` 和旧 Releases 不是本版；版本号也不代表本分支早于或晚于其他产品线。请从 [REVIEW.md](REVIEW.md) 开始审查，并记录实际提交 SHA。
 
 ## 使用
 
-1. Windows 10/11 x64，建议系统 .NET Framework 4.8。按 [构建说明](DEVELOPMENT.md) 编译；先从托盘退出旧版，再运行 `bin\PawPing-0.14.0-visual.3.exe`。仓库不附本版可执行文件。
+1. Windows 10/11 x64，建议系统 .NET Framework 4.8。按 [构建说明](DEVELOPMENT.md) 编译；先从托盘退出旧版，再运行 `bin\PawPing-0.14.0-visual.4.exe`。仓库不附本版可执行文件。
 2. 首次选「先陪着我」可跳过监控。右键小猫 → 设置，或从托盘进入。点头部摸猫，点身体或前爪查看监工列表。关闭设置不退出，关闭主面板会退出。
 3. 「应用连接」可分别启停 ChatGPT 和 Cherry Studio 的 Windows 窗口识别。只知道可识别的控件状态，不知道模型是否成功完成，也不能覆盖所有后台会话。
 4. 可选「手机与回复」→ 选择获准使用的内网地址 → 确认开启 → Android 端扫码。二维码是凭据，**不要截图或分享**。隐藏二维码不是撤销配对。每台电脑同时连一部手机，Android 最多保存八台电脑。
