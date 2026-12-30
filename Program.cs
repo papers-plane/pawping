@@ -41,22 +41,28 @@ namespace PawPing {
             string detail="";
             for(int i=0;i<rounds.Length;i++){
                 var r=rounds[i];
-                string status=paused?"暂停":r.NeedsRestore?"最小化无信号，请还原窗口":r.State==Signal.Waiting?(r.Request==Prompt.Question?"有问题等你回答":"正在等你授权"):Names[(int)r.State];
+                string status=!preferencesUI.Enabled[i]?"已断开":paused?"暂停":r.NeedsRestore?"最小化无信号，请还原窗口":r.State==Signal.Waiting?(r.Request==Prompt.Question?"有问题等你回答":"正在等你授权"):Names[(int)r.State];
                 detail+=(i==0?"":"\n")+Apps[i]+" "+status;
             }
-            pet.UpdateView(rounds,paused,completed,lan!=null && lan.Connected,detail);
+            pet.UpdateView(rounds,paused,completed,lan!=null && lan.Connected,detail);UpdateSurface();
         }
         void StartPet(ContextMenuStrip menu,bool compact,string testFolder){
             string path=testFolder==null?DesktopSettings.DefaultFile:System.IO.Path.Combine(testFolder,"desktop.ini");
             var preferences=DesktopSettings.Load(path);
+            bool first=testFolder==null && !preferences.SetupDone;
+            if((first || preferences.CompanionOnly) && !System.IO.File.Exists(surfaceFile))preferencesUI.Enabled[0]=preferencesUI.Enabled[1]=false;
+            if(first || preferences.CompanionOnly || !AnySource){paused=true;pauseItem.Text=pause.Text="继续监控";UpdateTrayText();}
+            desktopChoice=preferences;
             Action save=delegate{
                 try{preferences.Save(path);}
-                catch(Exception e){Log("桌面设置未保存 · "+e.GetType().Name);}
+                catch(Exception e){saveIssue="桌面设置未保存，仅本次生效。";Log("桌面设置未保存 · "+e.GetType().Name);}
             };
+            saveChoice=save;
             var toggle=new ToolStripMenuItem("隐藏桌面伙伴");
             var through=new ToolStripMenuItem("临时鼠标穿透（托盘恢复）"){Name="PassThrough",CheckOnClick=true};
             Action hide=delegate{through.Checked=false;pet.Hide();toggle.Text="显示桌面伙伴";};
-            pet=new Companion(delegate{if(Visible)Hide();else Restore();},hide,menu,preferences,save);
+            pet=new Companion(()=>OpenFlyout(8),hide,menu,preferences,save);
+            pet.QuickMenu=()=>OpenFlyout(7);ApplySurface();RestoreKey();
             through.CheckedChanged+=delegate{pet.PassThrough=through.Checked;UpdateTrayText();};
             toggle.Click+=delegate{if(pet.Visible)hide();else{pet.Show();toggle.Text="隐藏桌面伙伴";}};
             menu.Items.Insert(1,toggle);
@@ -66,16 +72,20 @@ namespace PawPing {
                 if(!pet.Visible)toggle.PerformClick();
             }));
             pauseItem.Click+=delegate{TogglePause();};
+            Action<bool> choose=connect=>{
+                if(connect){ShowSettings(2);return;}
+                preferences.SetupDone=true;preferences.CompanionOnly=true;save();
+            };
             menu.Items.Insert(3,pauseItem);
             var sizes=new ToolStripMenuItem("桌宠大小"){Name="PetSize"};
             string[] names={"迷你","标准","大号"};
             for(int i=0;i<DesktopSettings.Sizes.Length;i++){
                 int percent=DesktopSettings.Sizes[i];
-                var option=new ToolStripMenuItem(names[i]+"  "+percent+"%"){Checked=preferences.Percent==percent};
+                var option=new ToolStripMenuItem(names[i]){Checked=preferences.Percent==percent};
                 option.Click+=delegate{
                     if(option.Checked)return;
                     pet.ResizePet(percent);
-                    foreach(ToolStripMenuItem item in sizes.DropDownItems)item.Checked=item==option;
+                    foreach(ToolStripItem item in sizes.DropDownItems)if(item is ToolStripMenuItem)((ToolStripMenuItem)item).Checked=item==option;
                 };
                 sizes.DropDownItems.Add(option);
             }
@@ -86,8 +96,29 @@ namespace PawPing {
             menu.Items.Insert(8,new ToolStripSeparator());
             var shortcut=new LoginShortcut(testFolder??Environment.GetFolderPath(Environment.SpecialFolder.Startup),Application.ExecutablePath);
             menu.Items.Insert(9,LoginItem(menu,shortcut));
+            var width=new TrackBar{Minimum=40,Maximum=192,TickStyle=TickStyle.None,AutoSize=false,Width=200,Height=30};
+            var readout=new ToolStripMenuItem{Enabled=false};
+            sizes.DropDownItems.Add(new ToolStripSeparator());sizes.DropDownItems.Add(readout);sizes.DropDownItems.Add(new ToolStripControlHost(width));
+            width.Scroll+=delegate{pet.SetWidth(width.Value);readout.Text=preferences.Logical+" px";};
+            sizes.DropDownOpening+=delegate{
+                width.Maximum=pet.Mode==Posture.Peek?128:192;width.Value=preferences.Logical;readout.Text=preferences.Logical+" px";
+                for(int n=0;n<3;n++){
+                    int px=DesktopSettings.Preset(DesktopSettings.Sizes[n],pet.Mode);
+                    var opt=(ToolStripMenuItem)sizes.DropDownItems[n];opt.Text=names[n]+"  "+px+" px";opt.Checked=px==preferences.Logical;
+                }
+            };
+            var poses=new ToolStripMenuItem("小猫与外观"){Name="Modes"};
+            foreach(Posture mode in Enum.GetValues(typeof(Posture))){
+                Posture value=mode;
+                poses.DropDownItems.Add(new[]{"贴边探头","桌角坐姿","任务栏趴姿"}[(int)value],null,delegate{pet.SetMode(value);});
+            }
+            poses.DropDownOpening+=delegate{for(int n=0;n<3;n++)((ToolStripMenuItem)poses.DropDownItems[n]).Checked=n==(int)pet.Mode;};
+            menu.Items.Insert(10,poses);
+            menu.Items.Insert(11,new ToolStripMenuItem("应用连接",null,delegate{pet.notice.Clear();choose(true);}));
+            menu.Items.Insert(12,new ToolStripMenuItem("设置…",null,delegate{ShowSettings(0);}){Name="Settings"});
             menu.Opening+=delegate{through.Enabled=pet.Visible;};
             pet.RestorePosition(Screen.FromHandle(Handle),dpi);RefreshPet();pet.Show();
+            if(first)pet.notice.Welcome(()=>choose(true),()=>choose(false));
             if(compact)Hide();
         }
         void UpdateTrayText(){
@@ -104,7 +135,7 @@ namespace PawPing {
                         "登录时改为启动此版本":"登录 Windows 时启动";
                 }catch(Exception){item.Enabled=false;item.Text="无法读取登录启动项";}
             };
-            menu.Opening+=delegate{refresh();};
+            loginRefresh=refresh;menu.Opening+=delegate{refresh();};
             item.Click+=delegate{
                 try{shortcut.Set(!item.Checked);}
                 catch(Exception e){MessageBox.Show("无法更新登录启动项，请检查启动文件夹权限。\n"+e.GetType().Name,"PawPing");}
@@ -112,8 +143,14 @@ namespace PawPing {
             };
             return item;
         }
+        DesktopSettings desktopChoice;
+        Action saveChoice;
         void TogglePause(){
-            paused=!paused;
+            if(paused && !AnySource){ShowSettings(2);return;}
+            paused=!paused;if(settingsView!=null && !settingsView.IsDisposed)settingsView.ConcealCode();
+            if(!paused && desktopChoice!=null && (!desktopChoice.SetupDone || desktopChoice.CompanionOnly)){
+                desktopChoice.SetupDone=true;desktopChoice.CompanionOnly=false;saveChoice();pet.notice.Clear();
+            }
             pauseItem.Text=pause.Text=paused?"继续监控":"暂停监控";
             UpdateTrayText();
             if(paused && pauseIcon==null)pauseIcon=CreatePauseIcon();
@@ -124,8 +161,8 @@ namespace PawPing {
             string state=paused?"已暂停":suspended?"电脑休眠":"重新采样中";
             mergeTimer.Stop();
             for(int i=0;i<2;i++){
-                if(samplers[i]!=null)samplers[i].Restart(!paused && !suspended);
-                rounds[i].CancelQueued();rounds[i]=new Round();pending[i].Clear();samples[i]=state;
+                if(samplers[i]!=null)samplers[i].Restart(EnabledSource(i));
+                rounds[i].CancelQueued();rounds[i]=new Round();pending[i].Clear();samples[i]=preferencesUI.Enabled[i]?state:"已断开";
             }
             presence.Text=state;UpdateDiagnosis();RefreshHome();RefreshPhone();RefreshPet();
         }
@@ -142,10 +179,14 @@ namespace PawPing {
             ResetSamples();Log(sleep?"电脑休眠 · 清除待发送提醒":"电脑已唤醒 · 重新检测，不补发旧通知");
         }
         public Probe(bool restorePair=true,bool compact=false,string testFolder=null) {
+            isolated=testFolder!=null;
             string directory=testFolder??System.IO.Path.GetDirectoryName(DesktopSettings.DefaultFile);
+            surfaceFile=System.IO.Path.Combine(directory,"surface311.ini");
+            preferencesUI=SurfacePreferences.Load(surfaceFile);
             profile=new PairStore(System.IO.Path.Combine(directory,"pair.bin"));
-            reminderFile=System.IO.Path.Combine(directory,"reminders.ini");
-            rules=ReminderSettings.Load(reminderFile);
+            var legacyRules=System.IO.Path.Combine(directory,"reminders.ini");
+            reminderFile=testFolder==null?System.IO.Path.Combine(directory,"reminders311.ini"):legacyRules;
+            rules=ReminderSettings.Load(System.IO.File.Exists(reminderFile)?reminderFile:legacyRules);
             mergeTimer.Tick+=delegate{FlushCompletions(Sensor.LastActivity(),clock.ElapsedMilliseconds);};
             Setup();
             pause.Click += delegate {TogglePause();};
@@ -159,12 +200,13 @@ namespace PawPing {
             tray.DoubleClick+=delegate {Restore();};
             Resize+=delegate {if(WindowState==FormWindowState.Minimized) Hide();};
             FormClosed+=delegate {
-                exiting=true;StopMonitoring();ClearCompletions();foreach(var round in rounds)round.CancelQueued();
+                exiting=true;ReleaseKey();StopMonitoring();ClearCompletions();foreach(var round in rounds)round.CancelQueued();
+                DismissFlyout();if(settingsView!=null)settingsView.Dispose();
                 if(pet!=null)pet.Dispose();if(lan!=null)lan.Dispose();tray.Visible=false;tray.Dispose();if(pauseIcon!=null)pauseIcon.Dispose();menu.Dispose();
             };
             Shown+=delegate {
-                StartMonitoring(restorePair);
                 StartPet(menu,compact,testFolder);
+                StartMonitoring(restorePair);
                 Log("开始检测 · 最小化到托盘，关闭窗口退出");
             };
         }
@@ -202,18 +244,22 @@ namespace PawPing {
             if ((before!=t.State || t.WaitingNotice) && !(before==Signal.Ended && t.State==Signal.Idle)) Log(app+" · "+name+" · "+r.Hint+" · "+duration);
             bool awayNow=input.Away(rules);
             presence.Text=input.Input.HasValue?"键鼠空闲 "+input.Seconds+" 秒    ·    "+(awayNow?"可能已离开":"近期有操作"):"无法判断键鼠空闲";
-            RefreshPet(rules.Eligible(t));
+            bool eligible=preferencesUI.Done && rules.Eligible(t);
+            bool announce=preferencesUI.Wait && t.WaitingNotice;
+            if(preferencesUI.Sound && (announce || (eligible && !active)) && !awayNow)System.Media.SystemSounds.Asterisk.Play();
+            RefreshPet(eligible);
+            if(pet!=null && !pet.IsDisposed && (announce || (eligible && !active && !rules.Desktop && !awayNow)))pet.Notify(app,t);
             bool remote=always || awayNow;
             if(!remote)foreach(var round in rounds)round.CancelQueued();
-            pending[i].Observe(t,active,input,rules,now);
+            if(preferencesUI.Done)pending[i].Observe(t,active,input,rules,now);else pending[i].Clear();
             // Prompt cards bypass the completion window, including when a finish is already buffered.
-            bool again=t.NeedsRepeat(remote,rules,now);
-            bool waiting=t.NeedsPhone(remote);
-            if(waiting || again || t.WaitingNotice){
+            bool again=preferencesUI.Wait && t.NeedsRepeat(remote,rules,now);
+            bool waiting=preferencesUI.Wait && t.NeedsPhone(remote);
+            if(waiting || again || announce){
                 string text=t.Request==Prompt.Question?"有问题等你回答":"可能正在等待授权，请查看";
                 Delivery sent=null;
                 if(waiting || again)sent=SendNotice(t,app,again?"再次提醒 · "+name:name,again?"再次提醒："+text:text,again,always?null:input.Input);
-                if(t.WaitingNotice && sent==null && (awayNow || !active))Alert(app,text);
+                if(announce && sent==null && (awayNow || !active))Alert(app,text);
             }
             FlushCompletions(input,now);
         }
@@ -222,7 +268,7 @@ namespace PawPing {
         }
         void FlushCompletions(Activity input,long now){
             mergeTimer.Stop();
-            if(exiting || suspended || paused)return;
+            if(exiting || suspended || paused || !preferencesUI.Done)return;
             int delay,mask;
             var foreground=rules.Desktop?Sensor.GetForegroundWindow():IntPtr.Zero;
             while((mask=Pending.Due(pending,rounds,input,rules,now,out delay,foreground))!=0){

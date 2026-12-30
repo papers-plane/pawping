@@ -42,7 +42,7 @@ public static class LocalTest {
     }
 }
 '@
-$exe=Join-Path $PSScriptRoot 'bin\PawPing-1.0.0-rc.1.exe'
+$exe=Join-Path $PSScriptRoot 'bin\PawPing-0.14.0-visual.3.exe'
 $existing=$null
 if([Threading.EventWaitHandle]::TryOpenExisting(('Local\PawPing.Open.'+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value),[ref]$existing)){
   $existing.Dispose();throw 'Close the existing instance before this test'

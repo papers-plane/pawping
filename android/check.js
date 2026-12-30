@@ -19,7 +19,7 @@ const wait=()=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,500);
 function until(fn,label){for(let i=0;i<20;i++){const result=fn();if(result)return result;wait();}throw Error('Timeout: '+label);}
 function screen(){shell('uiautomator','dump','/data/local/tmp/pawping.xml');return shell('cat','/data/local/tmp/pawping.xml');}
 function open(text){shell('am','start','-W','-n',app+'/.Main');return until(()=>{const xml=screen();return xml.includes(text)&&xml;},text);}
-console.log(device('install','-r',path.join(__dirname,'../bin/PawPing-0.5.0-local.apk')));
+console.log(device('install','-r',path.join(__dirname,'../bin/PawPing-0.13.0-local.apk')));
 shell('pm','revoke',app,permission);
 open('通知未获允许');console.log('PASS permission denied');
 shell('am','force-stop',app);shell('pm','grant',app,permission);

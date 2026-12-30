@@ -20,24 +20,49 @@ namespace PawPing {
         const int Units=1000000;
         public static readonly int[] Sizes={75,100,150};
         public int Percent=100;
+        public Posture Mode=Posture.Peek;
+        public int PeekWidth=72,BodyWidth=112;
+        public bool SetupDone,CompanionOnly;
+        public int Logical {get{return Mode==Posture.Peek?PeekWidth:BodyWidth;}}
+        public static int Preset(int percent,Posture mode){return mode==Posture.Peek?(percent==75?40:percent==150?112:72):(percent==75?80:percent==150?168:112);}
         public bool Fade=true;
         public string Display="";
         int x,y;
-        public static string DefaultFile {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PawPing","desktop.ini");}}
+        public static string DefaultFile {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PawPing","desktop311.ini");}}
         public static DesktopSettings Load(string path){
             try{
+                if(!File.Exists(path) && path==DefaultFile){
+                    string folder=Path.GetDirectoryName(path);
+                    string previous=Path.Combine(folder,"desktop231.ini"),legacy=Path.Combine(folder,"desktop.ini");
+                    if(File.Exists(previous))path=previous;
+                    else if(File.Exists(legacy))path=legacy;
+                    else if(File.Exists(Path.Combine(folder,"pair.bin")) || File.Exists(Path.Combine(folder,"reminders.ini")))return new DesktopSettings{SetupDone=true};
+                }
                 if(!File.Exists(path) || new FileInfo(path).Length>2048)return new DesktopSettings();
                 string[] lines=File.ReadAllLines(path);
                 int size,left,top;bool fade;
-                if(lines.Length==6 && lines[0]=="PawPing:1" && int.TryParse(lines[1],out size) && Array.IndexOf(Sizes,size)>=0
+                bool current=lines.Length==11 && lines[0]=="PawPing:311";
+                if((current || (lines.Length==6 && lines[0]=="PawPing:1") || (lines.Length==7 && lines[0]=="PawPing:231")) && int.TryParse(lines[1],out size) && Array.IndexOf(Sizes,size)>=0
                     && bool.TryParse(lines[2],out fade) && int.TryParse(lines[4],out left) && int.TryParse(lines[5],out top)
                     && left>=0 && left<=Units && top>=0 && top<=Units)
-                    return new DesktopSettings{Percent=size,Fade=fade,Display=lines[3],x=left,y=top};
+                    {
+                        var cfg=new DesktopSettings{Percent=size,Fade=fade,Display=lines[3],x=left,y=top,SetupDone=true};
+                        if(current){
+                            int mode;
+                            if(!int.TryParse(lines[6],out mode) || mode<0 || mode>2 || !int.TryParse(lines[7],out cfg.PeekWidth) || cfg.PeekWidth<40 || cfg.PeekWidth>128 ||
+                                !int.TryParse(lines[8],out cfg.BodyWidth) || cfg.BodyWidth<40 || cfg.BodyWidth>192 || !bool.TryParse(lines[9],out cfg.SetupDone) || !bool.TryParse(lines[10],out cfg.CompanionOnly))return new DesktopSettings();
+                            cfg.Mode=(Posture)mode;
+                        }else{
+                            if(lines.Length==7 && lines[6]=="full")cfg.Mode=Posture.Rest;
+                            cfg.PeekWidth=Preset(size,Posture.Peek);cfg.BodyWidth=Preset(size,Posture.Rest);
+                        }
+                        return cfg;
+                    }
             }catch(IOException){}catch(UnauthorizedAccessException){}
             return new DesktopSettings();
         }
         public void Save(string path){
-            SettingsFile.Write(path,new[]{"PawPing:1",Percent.ToString(),Fade.ToString(),Display,x.ToString(),y.ToString()});
+            SettingsFile.Write(path,new[]{"PawPing:311",Percent.ToString(),Fade.ToString(),Display,x.ToString(),y.ToString(),((int)Mode).ToString(),PeekWidth.ToString(),BodyWidth.ToString(),SetupDone.ToString(),CompanionOnly.ToString()});
         }
         static int Fraction(int distance,int travel){
             if(travel<=0)return 0;
@@ -49,11 +74,11 @@ namespace PawPing {
             y=Fraction(bounds.Top-area.Top,area.Height-bounds.Height);
         }
         public Rectangle Restore(string display,Rectangle area,int dpi){
-            var size=Companion.Place(area.Location,dpi,area,Percent).Size;
+            var size=Character.Measure(Mode,Logical,dpi,area.Size);
             int dx=area.Width-size.Width,dy=area.Height-size.Height;
             bool found=Display!="" && String.Equals(Display,display,StringComparison.OrdinalIgnoreCase);
             int left=found?(int)Math.Round(dx*(double)x/Units):Math.Max(0,dx-24*dpi/96);
-            int top=found?(int)Math.Round(dy*(double)y/Units):Math.Max(0,dy-20*dpi/96);
+            int top=found?(int)Math.Round(dy*(double)y/Units):dy;
             return new Rectangle(area.Left+left,area.Top+top,size.Width,size.Height);
         }
     }

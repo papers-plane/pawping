@@ -32,6 +32,14 @@ namespace PawPing {
                     }
                 }
                 if(!ready.WaitOne(90000))return 1;
+                if(args[1]=="hold"){
+                    // Keep both sessions alive until the test clicks pause on the first device.
+                    File.WriteAllText(args[0]+".up","");
+                    if(!SpinWait.SpinUntil(()=>File.Exists(args[0]+".go"),30000))return 6;
+                    if(args[2]=="paused")return SpinWait.SpinUntil(()=>!lan.Connected,5000)?0:7;
+                    if(!lan.Send("ChatGPT","独立连接测试") || !ack.WaitOne(8000))return 8;
+                    return 0;
+                }
                 if(!lan.Send("PawPing",args[1]=="restart"?Pending.Summary("00:04:17","00:01:58"):"自动重连验证"))return 2;
                 if(!ack.WaitOne(12000))return 3;
                 if(args[1]=="restart"){

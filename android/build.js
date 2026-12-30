@@ -1,6 +1,7 @@
 // Run from a clean directory: node <path>/android/build.js <JDK> <build-tools> <android.jar> <ZXing core.jar>
 const path=require('path'),fs=require('fs'),cp=require('child_process'),crypto=require('crypto');
-const [jdk,tools,android,core]=process.argv.slice(2).map(x=>path.resolve(x));
+const [jdk,tools,android,core]=process.argv.slice(2,6).map(x=>path.resolve(x));
+const parallel=process.argv.includes('--parallel');
 const out=path.resolve(__dirname,'../bin');fs.mkdirSync(out,{recursive:true});
 const work=fs.mkdtempSync(path.join(out,'mobile-'));
 const java=name=>path.join(jdk,'bin',name+'.exe'),tool=name=>path.join(tools,name+'.exe');
@@ -14,9 +15,17 @@ const dir=path.join(__dirname,'src/dev/pawping'),classes=path.join(work,'classes
 run(java('javac'),'-encoding','UTF-8','-source','8','-target','8','-bootclasspath',path.join(tools,'core-lambda-stubs.jar')+';'+android,'-classpath',core,'-d',classes,...fs.readdirSync(dir).filter(x=>x.endsWith('.java')).map(x=>path.join(dir,x)));
 const jar=path.join(work,'app.jar');run(java('jar'),'cf',jar,'-C',classes,'.');
 run(java('java'),'-cp',path.join(tools,'lib/d8.jar'),'com.android.tools.r8.D8','--min-api','28','--lib',android,'--output',work,jar,core);
-const raw=path.join(work,'raw.apk'),aligned=path.join(work,'aligned.apk'),apk=path.join(out,'PawPing-0.5.0-local.apk');
+const raw=path.join(work,'raw.apk'),aligned=path.join(work,'aligned.apk');
+const apk=path.join(out,parallel?'PawPing-0.13.0-parallel.apk':'PawPing-0.13.0-local.apk');
+let manifest=path.join(__dirname,'AndroidManifest.xml');
+if(parallel){
+    // Different application ID; fully qualified components keep the same Java classes.
+    const xml=fs.readFileSync(manifest,'utf8').replace('package="dev.pawping"','package="dev.pawping.multi"')
+        .replace('android:label="PawPing"','android:label="PawPing 多电脑"').replaceAll('android:name=".','android:name="dev.pawping.');
+    manifest=path.join(work,'AndroidManifest.xml');fs.writeFileSync(manifest,xml);
+}
 const res=path.join(work,'resources.zip');run(tool('aapt2'),'compile','--dir',path.join(__dirname,'res'),'-o',res);
-run(tool('aapt2'),'link',res,'-I',android,'--manifest',path.join(__dirname,'AndroidManifest.xml'),'-o',raw);
+run(tool('aapt2'),'link',res,'-I',android,'--manifest',manifest,'-o',raw);
 run(java('jar'),'uf',raw,'-C',work,'classes.dex');run(tool('zipalign'),'-f','4',raw,aligned);
 const signer=path.join(tools,'lib/apksigner.jar');run(java('java'),'-jar',signer,'sign','--ks',store,'--ks-pass','env:PP_PASS','--out',apk,aligned);
 run(java('java'),'-jar',signer,'verify','--verbose',apk);

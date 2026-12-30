@@ -12,9 +12,9 @@ using Timer=System.Windows.Forms.Timer;
 [assembly:AssemblyTitle("PawPing")]
 [assembly:AssemblyProduct("PawPing")]
 [assembly:AssemblyDescription("桌面伙伴 · AI 工作提醒")]
-[assembly:AssemblyVersion("1.0.0.0")]
-[assembly:AssemblyFileVersion("1.0.0.0")]
-[assembly:AssemblyInformationalVersion("1.0.0-rc.1")]
+[assembly:AssemblyVersion("0.14.0.3")]
+[assembly:AssemblyFileVersion("0.14.0.3")]
+[assembly:AssemblyInformationalVersion("0.14.0-visual.3")]
 
 namespace PawPing {
     // All bookkeeping runs on the UI thread. Only the potentially blocking UIA read runs on an MTA worker.
@@ -27,6 +27,7 @@ namespace PawPing {
         int outstanding,streak;
         object current;
         bool running;
+        internal bool Running {get{return running;}}
         Signal previous;
         public Sampler(Func<Reading> sensor,Action<Reading> result,int timeoutMs=12000){
             read=sensor;publish=result;timeout=timeoutMs;timer.Tick+=Tick;
@@ -89,7 +90,7 @@ namespace PawPing {
             for(int i=0;i<2;i++){
                 int index=i;
                 samplers[i]=new Sampler(()=>Sensor.Read(Apps[index]),r=>Apply(index,r,clock.ElapsedMilliseconds));
-                samplers[i].Restart(!paused && !suspended);
+                samplers[i].Restart(EnabledSource(i));
             }
         }
         void StopMonitoring(){
@@ -128,6 +129,7 @@ namespace PawPing {
                 using(var form=new Probe(Array.IndexOf(args,"--no-restore")<0,Array.IndexOf(args,"--panel")<0)){
                     RegisteredWaitHandle listener=null;
                     form.Shown+=delegate{
+                        if(Array.IndexOf(args,"--settings")>=0)form.ShowSettings(0);
                         listener=ThreadPool.RegisterWaitForSingleObject(open,delegate{
                             try{form.BeginInvoke(new Action(delegate{if(!form.exiting)form.Restore();}));}
                             catch(InvalidOperationException){}

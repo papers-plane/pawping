@@ -109,12 +109,12 @@ namespace PawPing {
             if(start){
                 stepTitle.Text="1   让手机和电脑连到同一内网";
                 stepHelp.Text="选择电脑正在使用的网络。只在获准的可信内网中开启配对。";
-                pairHint.Text="2   开启后，在手机 PawPing 点「扫码连接电脑」，允许通知和相机权限。\n\n3   扫码连接后，发送一条手机测试。";
-                linkStatus.Text=ips.Items.Count==0?"没找到可用的内网地址。连上网络后点「刷新网络」。":"默认临时配对。勾选后双方加密保存，启动时尝试重连。";
+                pairHint.Text="2   开启后，在手机 PawPing 点「扫码添加电脑」，允许通知和相机权限。\n\n3   扫码连接后，发送一条手机测试。";
+                linkStatus.Text=ips.Items.Count==0?"没找到可用的内网地址。连上网络后点「刷新网络」。":"多台电脑请分别勾选记住配对；手机端可改名和暂停。";
                 retry.Text="刷新网络";
             }else if(state==PhoneStage.Scan){
                 stepTitle.Text=disconnected?"等待手机重连":"2   用手机扫描二维码";
-                stepHelp.Text=disconnected?"请检查手机网络。临时配对失效后，可在手机端重新扫码。":"打开手机 PawPing，点「扫码连接电脑」，允许通知和相机权限。";
+                stepHelp.Text=disconnected?"请检查手机网络。临时配对失效后，可在手机端重新扫码。":"打开手机 PawPing，点「扫码添加电脑」，允许通知和相机权限。";
                 pairHint.Text="二维码是连接凭据，请勿截图或分享。";
             }else{
                 retry.Text="重试原地址";

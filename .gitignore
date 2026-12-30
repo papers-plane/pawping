@@ -13,3 +13,27 @@
 *.ini
 .env*
 debug-signing/
+
+# Keep credentials, local review material and unpublished design sources out of Git.
+*.pem
+*.der
+*.kdbx
+*.mobileprovision
+*.zip
+*.aab
+*.apks
+*.idsig
+*.dmp
+*.db
+*.sqlite*
+*.lnk
+.env
+credentials.json
+local.properties
+Private/
+PRIVATE-REFERENCES.md
+PawPeek-*-Originals/
+.captures/
+.vs/
+.claude/
+__pycache__/

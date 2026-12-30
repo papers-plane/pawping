@@ -24,7 +24,7 @@ namespace PawPing {
         readonly StatusTile brand=new StatusTile(StatusTile.Kind.Brand), mobile=new StatusTile(StatusTile.Kind.Phone);
         readonly StatusTile[] cards={new StatusTile(StatusTile.Kind.Chat),new StatusTile(StatusTile.Kind.Cherry)};
         readonly PanelButton pause=new PanelButton("暂停监控",Mark.Pause),phone=new PanelButton("连接手机",Mark.Next,true),
-            settingsButton=new PanelButton("提醒设置",Mark.Settings,false,true),history=new PanelButton("活动记录",Mark.History,false,true),
+            settingsButton=new PanelButton("设置",Mark.Settings,false,true),history=new PanelButton("活动记录",Mark.History,false,true),
             back=new PanelButton("返回",Mark.Back),test=new PanelButton("测试本机提醒");
         readonly Label title=new Label{TextAlign=ContentAlignment.MiddleCenter},
             footer=new Label{TextAlign=ContentAlignment.MiddleRight,ForeColor=Paper.Muted},
@@ -49,9 +49,9 @@ namespace PawPing {
             int workers=0,requests=0,unreadable=0;bool question=false,needsRestore=false;
             for(int i=0;i<rounds.Length;i++){
                 var r=rounds[i];var state=r.State;
-                string label=paused?"已暂停":Names[(int)state];Color color=Paper.Muted;
+                string label=!preferencesUI.Enabled[i]?"已断开":paused?"已暂停":Names[(int)state];Color color=Paper.Muted;
                 bool active=state==Signal.Busy || state==Signal.Waiting || state==Signal.Ending || state==Signal.Recovering;
-                if(!paused)switch(state){
+                if(!paused && preferencesUI.Enabled[i])switch(state){
                     case Signal.Waiting:
                         requests++;question=r.Request==Prompt.Question;
                         label=question?"等你回答":"等你授权";color=Paper.Amber;break;
@@ -124,7 +124,7 @@ namespace PawPing {
             pause.Name="PauseButton";test.Name="TestButton";phone.Name="PhoneButton";
             settingsButton.Name="SettingsButton";history.Name="HistoryButton";back.Name="BackButton";
             cards[0].Name="ChatStatus";cards[1].Name="CherryStatus";mobile.Name="MobileStatus";
-            phone.Click+=delegate{Navigate(Page.Phone);};settingsButton.Click+=delegate{Navigate(Page.Settings);};
+            phone.Click+=delegate{Navigate(Page.Phone);};settingsButton.Click+=delegate{if(pet==null)Navigate(Page.Settings);else ShowSettings(0);};
             history.Click+=delegate{Navigate(Page.History);};back.Click+=delegate{Navigate(Page.Home);};
             events.IntegralHeight=false;events.HorizontalScrollbar=true;events.BorderStyle=BorderStyle.FixedSingle;
             events.ForeColor=Paper.Ink;events.AccessibleName="活动记录";
@@ -154,7 +154,7 @@ namespace PawPing {
         void Navigate(Page next){
             if(page==Page.Phone && next!=page)ClearQr();
             var previous=page;page=next;viewport.AutoScrollPosition=Point.Empty;
-            if(page==Page.Phone)OpenPhone();
+            if(page==Page.Phone){if(settingsView!=null && !settingsView.IsDisposed)settingsView.ConcealCode();OpenPhone();}
             if(page==Page.Home){RefreshHome();RefreshPhone();}
             Arrange();
             if(Visible){
@@ -286,6 +286,9 @@ namespace PawPing {
             Fit(d,Screen.FromHandle(Handle).WorkingArea,Rectangle.Empty);
         }
         protected override void WndProc(ref Message m){
+            if(m.Msg==0x0312 && m.WParam.ToInt32()==PetKey && shortcutActive && pet!=null && !pet.IsDisposed && !exiting){
+                pet.ContextMenuStrip.Items[1].PerformClick();m.Result=IntPtr.Zero;return;
+            }
             if(m.Msg==0x0218 && ready){ // WM_POWERBROADCAST: suspend, automatic or manual resume
                 int reason=m.WParam.ToInt32();
                 if(reason==4 || reason==18 || (reason==7 && suspended))PowerChanged(reason==4);

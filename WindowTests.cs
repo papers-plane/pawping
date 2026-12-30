@@ -16,6 +16,66 @@ namespace PawPing {
         void TestPowerMessage(int reason){
             var m=Message.Create(Handle,0x0218,(IntPtr)reason,IntPtr.Zero);WndProc(ref m);
         }
+        [DllImport("user32.dll",EntryPoint="SendMessageW")]
+        static extern IntPtr UiMessage(IntPtr window,int msg,IntPtr w,IntPtr l);
+        internal void OpenAdvanced(){Navigate(Page.Settings);}
+        void Pointer(DeskSurface view,int msg,int x,int y){
+            int dw=view.Tab==7?216:view.Tab==8?336:1054;
+            int dh=view.Tab==7?283:view.Tab==8?262:666;
+            int px=(int)Math.Round(x*(double)view.Width/dw),py=(int)Math.Round(y*(double)view.Height/dh);
+            UiMessage(view.Handle,msg,msg==0x202?IntPtr.Zero:(IntPtr)1,(IntPtr)(px+(py<<16)));
+        }
+        void Press(DeskSurface view,int x,int y){
+            Pointer(view,0x201,x,y);Pointer(view,0x202,x,y);if(!view.IsDisposed)view.Update();
+        }
+        internal void VisitTasks(Action<bool,string> check){
+            check(flyout!=null && flyout.Visible && flyout.Tab==8,"body tap opens real window list");Press(flyout,281,217);
+        }
+        internal void CheckSurface(Action<bool,string> check){
+            UiMessage(pet.Handle,0x7b,pet.Handle,(IntPtr)(-1));check(flyout.Visible && flyout.Tab==7,"right click opens new menu");
+            Press(flyout,50,254);var view=settingsView;
+            check(view.Visible && view.Tab==0 && Screen.FromHandle(view.Handle).WorkingArea.Contains(view.Bounds),"quick menu opens fitted appearance");
+            for(int i=5;i>=0;i--){Press(view,95,147+50*i);check(view.Tab==i,"native click on sidebar "+i);}
+            check(lan==null && qr.Image==null && !profile.Exists,"visiting phone settings cannot start listening or issue a QR");
+            Press(view,936,496);check(preferencesUI.Theme==2 && SurfacePreferences.Load(surfaceFile).Dark,"dark palette persists");
+            Press(view,762,496);check(preferencesUI.Theme==1 && !preferencesUI.Dark,"light palette");
+            Press(view,677,550);check(preferencesUI.Opacity==73 && SurfacePreferences.Load(surfaceFile).Opacity==73,"opacity to profile on release");
+            int prior=desktopChoice.Logical;var prev=pet.Mode;Press(view,629,362);check(pet.Mode==Posture.Rest,"taskbar position changes actual cat");
+            Press(view,871,362);check(pet.Mode==Posture.Sit,"corner position changes actual cat");
+            Press(view,347,362);check(pet.Mode==Posture.Peek,"edge position changes actual cat");
+            Pointer(view,0x201,510,443);Pointer(view,0x200,878,443);
+            check(desktopChoice.Logical>115 && DesktopSettings.Load(Path.Combine(Path.GetDirectoryName(surfaceFile),"desktop.ini")).Logical!=desktopChoice.Logical,"live drag before disk commit");
+            Pointer(view,0x202,878,443);check(DesktopSettings.Load(Path.Combine(Path.GetDirectoryName(surfaceFile),"desktop.ini")).Logical==desktopChoice.Logical,"drag release commits once");
+            pet.SetMode(prev);pet.SetWidth(prior);
+            Press(view,80,197);Press(view,980,353);Press(view,980,403);
+            check(!preferencesUI.Wait && !preferencesUI.Done,"waiting and completion master switches");
+            using(var locked=File.Open(surfaceFile,FileMode.Open,FileAccess.Read,FileShare.Read)){
+                SwitchSource(0);check(preferencesUI.Enabled[0] && samplers[0].Running && saveIssue.Length>0,"failed source write rolls back without stopping sampler");
+            }
+            int n=events.Items.Count;var a=new Activity(7,130);
+            ApplyReading(0,new Reading(Signal.Waiting,"test",(IntPtr)8,Prompt.Question),0,a,false,0);
+            check(events.Items.Count==n+1 && !mergeTimer.Enabled && !pet.notice.Visible,"muted prompt keeps state without notification dispatch");
+            Press(view,980,353);Press(view,980,403);Press(view,80,247);
+            var old=rounds[1];var job=new Delivery("ChatGPT","test","test");rounds[0].MarkQueued(job);
+            Press(view,858,516);check(!samplers[0].Running && samplers[1].Running && old==rounds[1] && job.State==Receipt.Cancelled,"disconnect cancels source only, preserves other sampler");
+            TogglePause();TogglePause();check(!samplers[0].Running && samplers[1].Running,"disabled source stays off after pause");
+            Press(view,494,313);Press(view,857,516);check(paused && !AnySource && pet.Visible && !samplers[1].Running,"both off keeps companion active");
+            Press(view,945,243);check(samplers[0].Running && !samplers[1].Running && !paused,"explicit reconnect starts only selected source");
+            Press(view,950,439);check(samplers[0].Running && samplers[1].Running,"reconnect second source");
+            Press(view,80,347);Press(view,700,483);check(!shortcutActive && !preferencesUI.Hotkey,"sandbox never registers global key");
+            Press(view,973,177);check(File.Exists(Path.Combine(Path.GetDirectoryName(surfaceFile),"PawPing.lnk")),"new settings creates startup link in test folder only");
+            Press(view,973,177);check(!File.Exists(Path.Combine(Path.GetDirectoryName(surfaceFile),"PawPing.lnk")),"new settings restores sandbox startup state");
+            Press(view,979,540);check(preferencesUI.Reduce && !pet.Scheduled && pet.DisplayedFrame==0,"reduced motion stops playback");
+            Press(view,979,540);Press(view,980,229);check(!pet.TopMost && !preferencesUI.Top,"topmost preference off");Press(view,980,229);
+            Press(view,979,415);check(pet.PassThrough,"click through from settings");Press(view,979,415);
+            Press(view,892,483);check(!pet.Visible,"hide from settings");Press(view,892,483);check(pet.Visible && !pet.PassThrough,"show from settings");
+            Press(view,1022,19);check(view.IsDisposed && !pet.IsDisposed,"close settings without exiting");
+            settingsButton.PerformClick();view=settingsView;check(view.Visible && view.Tab==0 && preferencesUI.Theme==1,"dashboard opens new settings");
+            var m=new Message();var cmd=typeof(DeskSurface).GetMethod("ProcessCmdKey",BindingFlags.Instance|BindingFlags.NonPublic);
+            foreach(Keys k in new[]{Keys.Tab,Keys.Tab,Keys.Enter})cmd.Invoke(view,new object[]{m,k});
+            check(view.Tab==1,"keyboard focus and activation");Press(view,933,611);check(view.IsDisposed && page==Page.Settings,"advanced reminder route");back.PerformClick();
+            pet.ContextMenuStrip.Items["Settings"].PerformClick();view=settingsView;cmd.Invoke(view,new object[]{m,Keys.Escape});check(view.IsDisposed && pet.Visible,"tray entry and Escape");
+        }
         internal void CheckDashboard(Action<bool,string> check){
             check(page==Page.Home && !events.Visible && !ips.Visible && !test.Visible,"home hides diagnostic details");
             var start=Bounds;
@@ -60,7 +120,7 @@ namespace PawPing {
             rounds[0].Update(new Reading(Signal.Idle,"发送",h),10000);RefreshHome();
             check(!rounds[0].Notify && !cards[0].Text.Contains("请还原") && !brand.Text.Contains("请还原"),"restored idle clears advice without a false completion");
             about.PerformClick();check(page==Page.About && notices.Text.Contains("The MIT License") && badge.Image!=null && appName.Text.Contains(VersionName),"about, icon and embedded licenses");back.PerformClick();
-            settingsButton.PerformClick();
+            Navigate(Page.Settings);
             check(page==Page.Settings && test.Visible && !phone.Visible && !events.Visible && !always && awayLimit==90 && muteShort.Checked && minTime==30,"settings opened with original defaults");
             check(!desktop.Checked && desktop.Enabled && desktop.Visible,"desktop finish opt-in defaults to off");
             desktop.Checked=true;
@@ -76,7 +136,7 @@ namespace PawPing {
             check(alerts==1 && !mergeTimer.Enabled,"offline desktop pipeline requests exactly one local notification for a 30 s background task");
             away.Value=155;limit.Value=44;any.Checked=true;muteShort.Checked=false;
             check(always && !desktop.Enabled && !away.Enabled && !limit.Enabled && awayLimit==155 && minTime==44,"phone override wins without losing the desktop preference");
-            back.PerformClick();settingsButton.PerformClick();
+            back.PerformClick();Navigate(Page.Settings);
             check(!muteShort.Checked && any.Checked && away.Value==155 && limit.Value==44,"rules survive navigation");
             check(merge.Checked && !repeat.Checked && !minutes.Enabled && minutes.Value==5,"merge default on, repeat opt-in");
             merge.Checked=false;repeat.Checked=true;minutes.Value=7;
@@ -101,6 +161,14 @@ namespace PawPing {
                 toggle.PerformClick();
                 check(lan!=null && System.Net.IPAddress.IsLoopback(lan.Address) && stage==PhoneStage.Scan && qr.Visible && qr.Image!=null,"embedded QR rendered for isolated listener");
                 check(!profile.Exists,"no credentials saved before authentication");
+                back.PerformClick();ShowSettings(3);var connection=settingsView;
+                check(!connection.HasCode,"existing pending LAN code stays concealed by default");
+                Press(connection,394,427);check(connection.HasCode && qr.Image==null,"new phone page renders real isolated QR on explicit request");
+                Press(connection,77,147);check(!connection.HasCode,"switching tabs discards the QR bitmap");
+                Press(connection,77,297);Press(connection,394,427);Press(connection,920,19);check(!connection.HasCode,"minimizing clears code");
+                ShowSettings(3);Press(connection,394,427);TogglePause();check(!connection.HasCode,"pausing clears code");TogglePause();
+                Press(connection,394,427);TestPowerMessage(4);check(!connection.HasCode,"simulated suspend drops settings QR");TestPowerMessage(18);
+                connection.Close();Restore();phone.PerformClick();check(stage==PhoneStage.Scan && qr.Image!=null,"returning to legacy guide on explicit open");
                 TestPowerMessage(4);
                 check(suspended && page==Page.Home && qr.Image==null && !mergeTimer.Enabled,"suspend hides a visible pairing code");
                 TestPowerMessage(18);var resumed=rounds[0];TestPowerMessage(7);
@@ -152,7 +220,7 @@ namespace PawPing {
                     }
                     check(ReferenceEquals(panel.pause.Font,originalFont) && panel.pause.Font.GetHeight(d)>0 && panel.Visible,
                         label+" ten same-DPI refits and page redraws retain usable fonts");
-                    check(GetDpiForWindow(cat.Handle)==d && area.Contains(cat.Bounds) && cat.Size==Companion.Place(area.Location,d,area,prefs.Percent).Size,
+                    check(GetDpiForWindow(cat.Handle)==d && area.Contains(cat.Bounds) && new Size(cat.Width,cat.Height+cat.Overlap)==Companion.Place(area.Location,d,area,prefs.Percent).Size,
                         label+" moved pet "+cat.Bounds);
                     cat.DockCorner(screen);
                     foreach(int percent in DesktopSettings.Sizes){
@@ -162,7 +230,7 @@ namespace PawPing {
                             reopened.RestorePosition(screens[(i+1)%screens.Length],96);reopened.Show();
                             Application.DoEvents();
                             check(saved.Display==screen.DeviceName && saved.Percent==percent && area.Contains(cat.Bounds)
-                                && cat.Size==Companion.Place(area.Location,d,area,percent).Size && reopened.Bounds==cat.Bounds
+                                && new Size(cat.Width,cat.Height+cat.Overlap)==Companion.Place(area.Location,d,area,percent).Size && reopened.Bounds==cat.Bounds
                                 && GetDpiForWindow(reopened.Handle)==d,label+" pet "+percent+"% saved "+cat.Bounds+" restored "+reopened.Bounds);
                         }
                     }
@@ -277,15 +345,15 @@ namespace PawPing {
             }
             File.Delete(prefs);Assert(true,"invalid or future rules never enable phone overrides");
             var left=new Rectangle(-2560,-300,2560,1400);
-            var position=new Rectangle(-2017,315,168,144);
-            cfg.Remember("secondary",left,position);cfg.Fade=false;cfg.Percent=150;cfg.Save(file);
+            var position=new Rectangle(-2017,315,112,91);
+            cfg.Remember("secondary",left,position);cfg.Fade=false;cfg.Percent=150;cfg.PeekWidth=112;cfg.Save(file);
             cfg=DesktopSettings.Load(file);
             Assert(cfg.Restore("secondary",left,96)==position && !cfg.Fade,"position and preferences round-trip");
             var other=new Rectangle(0,0,1280,720);
             var moved=cfg.Restore("secondary",other,144);
-            Assert(other.Contains(moved) && moved.Width==252 && Math.Abs(moved.X-233)<=1,"same monitor, changed resolution and DPI");
+            Assert(other.Contains(moved) && moved.Width==168 && Math.Abs(moved.X-247)<=1,"same monitor, changed resolution and DPI");
             var fallback=cfg.Restore("primary",other,96);
-            Assert(other.Contains(fallback) && fallback.Right==1256 && fallback.Bottom==700,"unplugged monitor falls back inside work area");
+            Assert(other.Contains(fallback) && fallback.Right==1256 && fallback.Bottom==720,"unplugged monitor falls back inside work area");
             Assert(cfg.Restore("secondary",left,96)==position,"temporary fallback preserves original location");
             cfg.Percent=75;cfg.Save(file);
             Assert(DesktopSettings.Load(file).Percent==75,"atomic settings replacement");
@@ -326,9 +394,9 @@ namespace PawPing {
             sizes[1].PerformClick();Assert(pet.Size==original.Size,"restore standard size");
             var enter=typeof(Companion).GetMethod("OnMouseEnter",BindingFlags.NonPublic|BindingFlags.Instance);
             var leave=typeof(Companion).GetMethod("OnMouseLeave",BindingFlags.NonPublic|BindingFlags.Instance);
-            enter.Invoke(pet,new object[]{EventArgs.Empty});Assert(pet.Opacity<0.5,"fade on hover");
-            leave.Invoke(pet,new object[]{EventArgs.Empty});Assert(pet.Opacity==1,"opaque on leave");
-            items["Fade"].PerformClick();enter.Invoke(pet,new object[]{EventArgs.Empty});Assert(pet.Opacity==1,"disabled fade stays opaque");
+            enter.Invoke(pet,new object[]{EventArgs.Empty});Assert(pet.LayerAlpha<128,"fade on hover");
+            leave.Invoke(pet,new object[]{EventArgs.Empty});Assert(pet.LayerAlpha==255,"opaque on leave");
+            items["Fade"].PerformClick();enter.Invoke(pet,new object[]{EventArgs.Empty});Assert(pet.LayerAlpha==255,"disabled fade stays opaque");
             var saved=DesktopSettings.Load(Path.Combine(folder,"desktop.ini"));
             Assert(!saved.Fade && saved.Percent==100 && saved.Display!="","menu choices persist in sandbox");
             // Keep the hit-test point away from the Windows notification stack in the corner.
@@ -336,16 +404,57 @@ namespace PawPing {
             pet.Location=new Point(area.Left+(area.Width-pet.Width)/2,area.Top+(area.Height-pet.Height)/2);
             pet.Refresh();var hit=pet.PointToScreen(new Point(pet.Width/2,pet.Height*2/3));
             Assert((GetWindowLong(pet.Handle,-20)&8)!=0,"window stays topmost after hover and show");
-            Assert(WindowFromPoint(hit)==pet.Handle,"visible sprite accepts input");
+            Assert(pet.Presented && WindowFromPoint(hit)==pet.Handle,"visible sprite accepts input");
+            Assert(WindowFromPoint(pet.PointToScreen(Point.Empty))!=pet.Handle,"transparent corner passes clicks");
             items["PassThrough"].PerformClick();
             Assert(pet.PassThrough && (GetWindowLong(pet.Handle,-20)&0x80020)==0x80020 && WindowFromPoint(hit)!=pet.Handle,"Windows hit test passes through sprite");
             items["PassThrough"].PerformClick();
             Assert(!pet.PassThrough && WindowFromPoint(hit)==pet.Handle,"tray menu restores input");
             items["PassThrough"].PerformClick();items[1].PerformClick();
-            Assert(!pet.Animating && !pet.PassThrough,"hide stops timer and clears temporary passthrough");items[1].PerformClick();
-            Assert(pet.Animating,"show restarts animation");
+            Assert(!pet.Animating && !pet.Scheduled && !pet.PassThrough,"hide stops timer and clears temporary passthrough");items[1].PerformClick();
+            Assert(pet.Presented && !pet.Animating && pet.Scheduled,"neutral frame and scheduled listening without constant polling");
             items["Login"].PerformClick();Assert(File.Exists(Path.Combine(folder,"PawPing.lnk")),"menu creates isolated login link");
             items["Login"].PerformClick();Assert(!File.Exists(Path.Combine(folder,"PawPing.lnk")),"menu removes isolated login link");
+        }
+        static void Tap(Companion pet,int x,int y){
+            var e=new MouseEventArgs(MouseButtons.Left,1,x,y,0);
+            foreach(var name in new[]{"OnMouseDown","OnMouseUp"})
+                typeof(Companion).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic).Invoke(pet,new object[]{e});
+        }
+        static void GestureChecks(){
+            var a=new Performance();a.Show(true,0);a.Tick(899);
+            Assert(a.Key==0 && a.Due==900,"neutral before first listening gesture");
+            a.Tick(900);a.Tick(1400);Assert(a.Active==Gesture.Listen && a.Key==6,"idle lifts ear without AI");
+            a.Tick(1900);Assert(a.Key==9,"eyes sweep after ear settles");
+            a.Tick(2800);Assert(a.Key==0 && a.Due>=6900,"spaced idle clips, no tight loop");
+            a.Stroke(2810);a.Tick(3100);Assert(a.Key==32,"petting closes eyes with a nod");
+            a.Observe(Mood.Work,false,false,false,3200);long due=a.Due;
+            a.Observe(Mood.Work,false,false,false,3210);Assert(a.Active==Gesture.Listen && a.Due==due,"work interrupts petting; parallel samples do not restart");
+            a.Tick(5300);Assert(a.Key==0 && a.Due==long.MaxValue,"working holds without polling");
+            a.Observe(Mood.Work,false,true,false,6000);a.Tick(6280);
+            Assert(a.Key==19 && a.Active==Gesture.Look,"lift precedes the 300 ms notice");
+            a.Tick(7720);a.Observe(Mood.Rest,false,true,false,8000);Assert(a.Key==0,"two endings inside five seconds play once");
+            a.Observe(Mood.Rest,false,true,false,11100);a.Observe(Mood.Attention,false,false,false,11200);
+            a.Stroke(11300);a.Observe(Mood.Attention,false,true,false,11900);a.Tick(11950);
+            Assert(a.Active==Gesture.Wait && a.Key==23,"waiting outranks completion and petting");
+            a.Tick(13200);a.Observe(Mood.Attention,false,false,false,13201);Assert(a.Key==0 && a.Due==long.MaxValue,"unhandled waiting never loops");
+            a.Observe(Mood.Work,false,false,false,14000);a.Observe(Mood.Rest,false,false,false,14500);
+            a.Observe(Mood.Work,false,false,false,15000);a.Observe(Mood.Work,false,false,true,15200);a.Observe(Mood.Work,false,false,false,15300);
+            Assert(a.Key==0 && a.Due==long.MaxValue,"recovery stops work gesture, no stale replay");
+            a.Observe(Mood.Rest,true,false,false,15500);a.Tick(a.Due);
+            Assert(a.Key!=0,"monitoring pause preserves independent companion");
+            a.Show(false,30000);Assert(a.Key==0 && a.Due==long.MaxValue,"hide cancels all idle deadlines");
+            Assert(!Performance.IsStroke(Posture.Peek,40,80,65,Point.Empty,499) && Performance.IsStroke(Posture.Peek,40,80,65,Point.Empty,500),"small pet uses a 500 ms long press");
+            foreach(Posture pose in Enum.GetValues(typeof(Posture)))using(var frames=new Frames()){
+                var size=Character.Measure(pose,112,192,new Size(900,900));
+                using(var still=Character.Render(pose,size)){
+                    for(int i=0;i<36;i++)using(var img=frames.Paint(pose,i,size)){
+                        int y=pose==Posture.Peek?size.Height*9/10:size.Height*85/100;
+                        for(int x=0;x<size.Width;x++)if(img.GetPixel(x,y)!=still.GetPixel(x,y))throw new Exception("base moved: "+pose+" #"+i);
+                    }
+                }
+                Assert(true,"all 36 rendered keys keep foot row: "+pose);
+            }
         }
         static Rectangle SimulateMove(Companion pet){
             var menu=pet.ContextMenuStrip.Items;
@@ -584,16 +693,20 @@ namespace PawPing {
                             items[1].PerformClick();Assert(!pet.Visible,"hide pet");
                             items[1].PerformClick();Assert(pet.Visible,"restore pet");
                             PetMenuChecks(pet,folder);
+                            Tap(pet,pet.Width/2,pet.Height/2);
+                            Assert(!probe.Visible && pet.DisplayedFrame==29 && pet.Animating,"head tap pets instead of opening the panel");
+                            GestureChecks();
                             items[3].PerformClick();Assert(!pet.Animating && pause.Text=="继续监控" && items[3].Text=="继续监控","pause while panel hidden");items[3].PerformClick();
-                            typeof(Companion).GetMethod("OnMouseUp",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(pet,new object[]{new MouseEventArgs(MouseButtons.Left,1,30,30,0)});
-                            Assert(probe.Visible,"pet click opens panel");
+                            Tap(pet,pet.Width/6,pet.Height*9/10);
+                            probe.VisitTasks(Assert);Assert(probe.Visible,"pet click opens panel through task details");
                             probe.WindowState=FormWindowState.Minimized;
                             Assert(!probe.Visible && pet.Visible,"minimizing leaves only the pet");
-                            typeof(Companion).GetMethod("OnMouseUp",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(pet,new object[]{new MouseEventArgs(MouseButtons.Left,1,30,30,0)});
-                            Assert(probe.Visible && probe.WindowState==FormWindowState.Normal && pause.Visible,"pet restores minimized panel and actions");
+                            Tap(pet,pet.Width/6,pet.Height*9/10);
+                            probe.VisitTasks(Assert);Assert(probe.Visible && probe.WindowState==FormWindowState.Normal && pause.Visible,"pet restores minimized panel and actions");
+                            probe.CheckSurface(Assert);
                             probe.CheckDashboard(Assert);
                             int n=list.Items.Count; pause.PerformClick();
-                            ((Button)probe.Controls.Find("SettingsButton",true)[0]).PerformClick();test.PerformClick();
+                            probe.OpenAdvanced();test.PerformClick();
                             ((Button)probe.Controls.Find("BackButton",true)[0]).PerformClick();pause.PerformClick();
                             Assert(list.Items.Count>=n+3 && pause.Text=="暂停监控","pause, notification request, resume");
                             expected=SimulateMove(pet);}

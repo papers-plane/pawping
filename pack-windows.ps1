@@ -4,7 +4,7 @@ param()
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $build=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build.cmd') -Raw
-if($build -notmatch '(?m)^set "VERSION=([0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?)"\r?$'){throw 'No valid Windows version in build.cmd'}
+if($build -notmatch '(?m)^set "VERSION=([0-9]+\.[0-9]+\.[0-9]+(?:-(?:rc|visual)\.[0-9]+)?)"\r?$'){throw 'No valid Windows version in build.cmd'}
 $version=$Matches[1]
 $bin=Join-Path $PSScriptRoot 'bin'
 $name="PawPing-$version.exe"

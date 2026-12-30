@@ -13,7 +13,58 @@ import com.google.zxing.qrcode.QRCodeReader;
 public class Main extends Activity implements TextureView.SurfaceTextureListener {
     Camera camera; TextureView preview;TextView state;boolean scanning;long next;
     final Handler handler=new Handler(Looper.getMainLooper());
-    final Runnable refresh=new Runnable(){public void run(){if(!scanning){state.setText(Receiver.status);if(!lastTest.contentEquals(testResult.getText()))testResult.setText(lastTest);}handler.postDelayed(this,1000);}};
+    LinearLayout computers;
+    String drawn="";
+    final Runnable refresh=new Runnable(){public void run(){if(!scanning){render();if(!lastTest.contentEquals(testResult.getText()))testResult.setText(lastTest);}handler.postDelayed(this,1000);}};
+    void render(){
+        state.setText(Receiver.status);
+        java.util.List<Receiver.Row> rows=Receiver.rows(this);
+        StringBuilder key=new StringBuilder("list");
+        for(Receiver.Row r:rows)key.append('|').append(r.slot).append(':').append(r.name).append(':').append(r.detail).append(r.saved).append(r.enabled);
+        if(drawn.equals(key.toString()))return;
+        drawn=key.toString();computers.removeAllViews();
+        if(rows.isEmpty())label(computers,"在电脑上打开「连接手机」，勾选「记住配对」后开启局域网配对。每台电脑扫码一次。",15);
+        for(Receiver.Row r:rows){
+            LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);
+            int pad=(int)(12*getResources().getDisplayMetrics().density);
+            android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+            bg.setCornerRadius(pad);bg.setColor(0xffeef5f2);card.setBackground(bg);card.setPadding(pad,pad/2,pad,pad/2);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=pad;computers.addView(card,lp);
+            TextView heading=label(card,r.name,18);heading.setTextColor(0xff185f54);heading.setTypeface(null,android.graphics.Typeface.BOLD);
+            label(card,r.detail,14);
+            LinearLayout actions=new LinearLayout(this);card.addView(actions);
+            action(actions,"改名",v->rename(r));
+            if(r.saved)action(actions,r.enabled?"暂停":"恢复",v->{
+                try{
+                    if(r.enabled)Receiver.remove(this,r.slot,false);
+                    else if(new SavedPair(this,r.slot).enable(true))Receiver.restore(this);
+                    else toast("恢复失败");
+                }catch(Exception e){toast("未能保存暂停状态");}
+                render();
+            });
+            action(actions,r.saved?"忘记":"断开",v->new AlertDialog.Builder(this).setTitle("移除「"+r.name+"」？")
+                .setMessage("只移除手机上的这一台。要让旧二维码失效，请在相应电脑上撤销配对。")
+                .setNegativeButton("取消",null).setPositiveButton("确定移除",(d,w)->{
+                    try{Receiver.remove(this,r.slot,true);}catch(Exception e){toast("移除失败，请重试");}render();
+                }).show());
+        }
+    }
+    void action(LinearLayout row,String text,View.OnClickListener click){
+        Button b=new Button(this,null,android.R.attr.borderlessButtonStyle);b.setText(text);b.setTextColor(0xff185f54);b.setOnClickListener(click);
+        row.addView(b,new LinearLayout.LayoutParams(0,-2,1));
+    }
+    void rename(Receiver.Row row){
+        EditText input=new EditText(this);input.setSingleLine();input.setText(row.name);input.selectAll();
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(18)});
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("电脑名称 · 仅此手机使用").setView(input)
+            .setNegativeButton("取消",null).setPositiveButton("保存",null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String name=input.getText().toString().trim();
+            if(name.isEmpty() || name.matches(".*[\\p{Cc}\\p{Cf}].*")){input.setError("请输入有效名称");return;}
+            if(!Receiver.rename(this,row.slot,name)){input.setError("名称重复或保存失败");return;}
+            dialog.dismiss();render();
+        });
+    }
     TextView label(LinearLayout root,String s,int size){TextView t=new TextView(this);t.setTextSize(size);t.setText(s);t.setPadding(0,12,0,12);root.addView(t);return t;}
     void button(LinearLayout root,String text,View.OnClickListener l){Button b=new Button(this);b.setText(text);b.setOnClickListener(l);root.addView(b);}
     public void onCreate(Bundle saved){super.onCreate(saved);
@@ -22,18 +73,10 @@ public class Main extends Activity implements TextureView.SurfaceTextureListener
         label(root,"PawPing",28);state=label(root,Receiver.status,18);
         ScrollView scroll=new ScrollView(this);options=scroll;root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);scroll.addView(panel);
-        label(panel,"同一家庭网络下，在电脑点击「连接手机」→「开启局域网配对」。",15);
-        button(panel,"扫码连接电脑",v->{if(SavedPair.exists(this))toast("请先忘记已配对的电脑");else ask();});
-        button(panel,"暂停接收",v->Receiver.pause(this));
-        button(panel,"恢复已配对的电脑",v->{
-            if(!SavedPair.exists(this)){toast("尚未记住电脑，请先扫码");return;}
-            if(SavedPair.enable(this,true))Receiver.restore(this);else toast("恢复失败");
-        });
-        button(panel,"忘记电脑",v->new AlertDialog.Builder(this).setMessage("停止接收并删除手机保存的配对？电脑端撤销可让旧码失效。")
-            .setNegativeButton("取消",null).setPositiveButton("忘记",(dialog,which)->{
-                Receiver.pause(this);
-                try{SavedPair.forget(this);Receiver.status="已忘记电脑";}catch(Exception e){toast("删除失败，请重试");}
-            }).show());
+        label(panel,"我的电脑  ·  仅连接获准的可信内网",15);
+        button(panel,"扫码添加电脑",v->ask());
+        computers=new LinearLayout(this);computers.setOrientation(LinearLayout.VERTICAL);panel.addView(computers);
+        label(panel,"通知与声音",17);
         diagnostics=label(panel,"",15);
         button(panel,"启用声振提醒并测试（3 秒后）",v->test());
         button(panel,"工作提醒设置 · 悬浮与声音",v->settings());
