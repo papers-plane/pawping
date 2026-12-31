@@ -1,0 +1,82 @@
+PASS real N3 parser: 9 accepted, 11 malformed/unsafe payloads rejected
+PASS same address, independent PCs
+PASS rename both
+PASS duplicate alias refused
+PASS same app coalesces within a slot, not across PCs
+PASS two requests same app and token reused on other PC
+PASS idempotent cancellation only for exact PC + request
+PASS lost ACK retry does not repost
+PASS late WAIT cannot revive retired token
+PASS DROP before WAIT
+PASS blocked WAIT rejected
+PASS retry after permission restored
+PASS rejection flag scoped to one receipt
+PASS pause one only
+PASS resume one only
+PASS confirmed replacement reuses paused slot and alias
+PASS other link unchanged
+PASS stale remove cannot delete replacement
+PASS stale replacement refused
+PASS duplicate pin cannot replace another PC
+PASS authentication failure keeps original
+PASS storage failure keeps original
+PASS forget one and cancel pending replacement
+PASS late callbacks cannot mutate reused slot
+PASS retired peer cannot cancel replacement notification
+PASS network replay idempotent; intentional repeat once
+PASS silent status update
+PASS empty set never cancels
+PASS active inventory
+PASS partial stale truncated snapshots have no effect
+PASS W3 S100 S4 W5: rollbackRejected=true stalePostBlocked=true
+PASS duplicate snapshot, D inventory alone does not cancel
+PASS complete snapshot not an operation receipt
+PASS stale R blocked
+PASS U at snapshot boundary blocked
+PASS older explicit pending D and replay converge
+PASS invalid inventory does not advance snapshot
+PASS other PC same W5 allowed
+PASS 16501 tombstones compressed without revival
+PASS watermarks isolated by PC
+PASS Cherry task label + question
+PASS Codex task label + approval
+PASS same short code, three separate requests
+PASS Codex lost ACK replay
+PASS reject cross-source relabel
+PASS reject approval to question relabel
+PASS explicit Codex reminder once
+PASS withdraw only the Cherry question
+PASS eighth allowed, ninth rejected
+PASS service restart restores only enabled records
+PASS unknown after PC restart does not cancel
+PASS restarted service rejects changed task code
+PASS lost system card reported, not silently rebuilt
+PASS user-triggered reminder restores missing card
+PASS snapshot fence survives service restart
+PASS future W allowed
+PASS restart with two PCs and independent replay fences
+PASS service restart does not repost active token
+PASS tombstone survives service restart
+PASS dismissed card not automatically rebuilt
+PASS first retained at 2
+PASS first retained at 127
+PASS first retained at 128
+PASS first retained at 129
+PASS first retained at 256
+PASS first retained at 1000
+PASS live limit fails closed
+PASS retired releases live capacity
+PASS replacement works at capacity
+PASS 68 service checks (JVM doubles)
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): false
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+package: name='dev.pawpeek.r48trial' versionCode='48' versionName='4.8-trial' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+application-label:'PawPeek R4.8 试用'
+launchable-activity: name='dev.pawping.Main'  label='' icon=''
+2928e0b219a339a0734ec4406961505876e1a5f971428df4d72e464ee93b63e4 *r48/android/out/PawPeek-R48-trial.apk

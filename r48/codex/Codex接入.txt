@@ -1,0 +1,32 @@
+PawPeek 4.8 | Codex 桌面：可选、默认关闭、仅新事件
+
+本次原版后台实测样本 0；不能据此判定实际任务数。接入前或退出期间的等待不能补回。没有普通问题等待、已批准、恢复或成功的可靠证据；不定位会话，不提供“继续”或审批。仅建议在了解以下边界后试用。
+
+一、权限和我自己如何开启
+1. 这是本地命令钩子，不是远程连接。它以你的 Windows 用户权限启动。Codex 可能传入完整提示、目录、工具参数、命令、回复、转录文件路径等到 stdin；用户层配置也可能被 CLI、其他工作区复用。即使小猫已退出，只要 Codex 仍启用钩子，仍会尝试启动此命令。钩子不请求推理、不联网、不监听、不读转录文件、不作决定，不改变模型上下文。没有新增模型费用；你在原客户端自行发起的任务照常计费。若不能接受本地进程收到上述输入，不安装。
+2. 审阅 CodexHook.cs（源码包）和 hooks.example.json。将 CodexHook.exe 保留在只有你和管理员可修改的固定本地目录；模板用 C:/PawPeek48/CodexHook.exe 作占位。若位置不同，把模板内四处路径全部换为实际绝对路径，只用英文字母、数字、下划线、短横线和斜杠，无空格、无变量、无 shell 特殊字符。例如 D:/MyApps/PawPeek48/CodexHook.exe。不需要提权。不要将可执行文件放在其他人可改写的目录。迁移或替换前先停用并复核文件来源和哈希，命令文本不变不代表程序内容没变。
+3. 找到 Codex 自己使用的用户目录（设置 CODEX_HOME 时用它，否则为 %USERPROFILE%\.codex）。先本地备份已有 hooks.json；如不存在，可将改好的模板另存为该目录的 hooks.json。已有时只向 hooks 下同名事件数组各追加模板中那一组，缺少事件才新建键，不覆盖已有组和其他字段。若在 config.toml 已有 [hooks]，请先核对重复定义、用同一格式维护，不盲目加入第二套。没有自动安装、代信任或写配置脚本。
+4. 保存工作后按客户端要求重新加载配置，若不生效可完全退出并重开桌面。官方明确记录 CLI 的 /hooks 审阅入口；本机桌面是否提供同样入口、与 CLI 共享信任、已打开会话能否热生效，均未实测。仅在客户端提供的正式审阅入口逐条核对来源、命令和超时后自行决定是否信任；若没有受支持的入口、策略禁止或桌面不加载，保持禁用并按下节撤销，绝不绕过信任。随后在小猫启用 Codex 采集。无需从小猫启动任务。
+5. 日用核对：在原桌面自然使用两个本地主会话，分别记录前后台、会话代号、事件顺序、原界面实际是否等待、提醒时差和错漏；不记录正文。切页、遮挡和最小化各核对一次，处理其中之一后确认另一项不变。若没有可核验事件，只能说当前未观察到，不能说无任务。若只出现未核验来源，不要放宽检查。
+
+二、暂停、撤权、回滚
+在小猫关闭来源或彻底退出，停止新事件写入；关闭列表不等于停用。在 Codex 自己的审阅入口禁用这四条命令，从用户配置仅移除本次增加的四组。未有其他变更才可恢复备份；原先无文件且现在只有本次新增内容时才删除新文件。按客户端要求重载或重启，确认配置不再引用程序后再移除二进制文件。不修改客户端信任数据库。需要清理本地残留时先完全退出小猫，仅清理 %LOCALAPPDATA%\PawPeek48\codex 下本工具的事件文件和残留临时文件，不删除 Codex 自己的目录、历史和凭据。
+
+三、证据分级与缺口
+• 安装核对（本机只读）：Get-AppxPackage OpenAI.Codex 为 Store，26.1218.14179.0 x64，包族 OpenAI.Codex_2p2nqsd0c76g0。Get-AppxPackageManifest 显示桌面 app/ChatGPT.exe，产品 Codex；它和 app/resources/codex.exe 的 Get-AuthenticodeSignature 均 Valid，发布者 OpenAI OpCo, LLC。未读会话、登录信息、用户配置、私有缓存或进程命令行。
+• 来源（源码约束）：DesktopIdentity.Check 仅查直接祖先有限元数据。不靠进程名、环境中的来源标签或输入自称。只认准确安装路径及上述版本的系统包全名同时匹配、创建时间有序且存活的 ChatGPT.exe → resources/codex.exe → 可选一层指定系统 shell → 本程序。版本更新、其他安装盘、CLI、独立服务、额外中间层、权限不足或包身份未继承都可能不能验证；写 verified=false，不应纳入桌面任务。此为本地来源筛选，不防同账户恶意伪造文件；也不能凭进程证明是哪一个工作区或是否为自动化。实际桌面调用链与正例未获授权验证。主会话以外的 agent_id/agent_type 非 null 或 Subagent 事件拒收；上游若缺失标识，无法额外识别。普通聊天、远程、定时及子代理不承诺覆盖。
+• 新事件（官方文档及上游源码 + 合成实测）：仅接 UserPromptSubmit（提交，不保证执行）、PermissionRequest（即将请求，可能被其他钩子自动处理，也没有可靠交互 ID）、Stop（停止信号，不是成功且其他钩子可继续）、Interrupt（中断信号）。普通提问、结构化提问、恢复、失败与授权解决没有本通道可核验的状态；绝不解析正文问号或工具名作判断。无可靠全量、无回放，不能证明顺序或恰好一次交付。时间是本机收到输入前的 UTC，不是服务端版本。
+• 存量（官方协议有能力，实际同实例未证）：thread/loaded/list 只列所连服务内存线程，thread/status/changed 有 activeFlags。没有证明可经正式接口只读连接正在使用的同一桌面服务；官方远程访问不等于第三方获得该服务的授权。未启动独立服务、查询历史、打开端口或请求权限。旧任务、重连补齐和真正仍在等待未通过。
+• 返回（文档有能力，映射未证）：codex://threads/<thread-id> 可定位本地聊天。此处没有核验 session_id 到桌面 thread-id 映射，也不留原 ID，不发链接，不声称定位原问题。
+• 数据约束：先检查本地 enabled 的 32 位十六进制 epoch 和同名 Local\PawPeek48-<epoch> 手动复位事件是否置位，读入前和原子改名前都检查，不跨检查持有句柄。主程序应再次检查 epoch。无效、已退出、未开启时不读 stdin。仅接收 ≤2 MiB JSON，顺序跳过无关字段，不落输入。输出每次随机文件名，只有 epoch、instance（桌面进程生命周期派生）、session、run（session_id、turn_id 分别派生）、event、utc、verified。ID 为按 epoch 隔离的 SHA-256 前 128 位，非跨启用稳定标识。进程内限时 1.5 秒，配置超时 3 秒，错误静默，退出码 0，无标准输出。超大、超时、文件锁、磁盘异常均可能漏报。
+
+四、复核入口
+基线 feature/r48，b01d1f34cb553288d85e9045422ed5239e4f5c9c。Windows x64 源码目录 r48\codex，执行 build.cmd（系统 .NET Framework 4.x x64 csc），再执行 python -I test_hook.py（本次 Python 3.12）。二进制为本地构建未签名；旧版 csc 重建时间戳可能不同，请以交付包清单为准。
+隔离实测 PASS：真实编译产物 PE x64；临时 LOCALAPPDATA 及随机测试内核事件；无开关、错误开关、缺失/复位/关闭存活事件、残留开关、撤销、切 epoch、异常输入、子代理过滤；两个合成会话、四类事件及换轮，五个并发进程独立写入，输出字段白名单、无原文、无 stdout/stderr、非桌面调用均为 verified=false。一次 cmd 调用 156 ms，五并发分别 172/156/187/172/172 ms（含启动，不是日用提醒延迟）。没有验证真实桌面、实际 CLI 调用、已信任钩子、客户端重启或正例，不替代 2+2 验收。
+官方核对（上游 main 不等于本机封装版本）：
+https://developers.openai.com/codex/hooks/ （配置、信任、事件、命令输入与退出语义）
+https://github.com/openai/codex/tree/main/codex-rs/hooks/src/events （common、user_prompt_submit、permission_request、stop、interrupt）
+https://github.com/openai/codex/blob/main/codex-rs/hooks/src/engine/command_runner.rs （Windows shell 与 stdin）
+https://learn.chatgpt.com/docs/app-server
+https://learn.chatgpt.com/docs/app/commands
+https://learn.chatgpt.com/docs/remote-connections

@@ -1,0 +1,27 @@
+PawPeek R4.8 Android 试用说明与验证边界（UTF-8）
+
+仅同一可信局域网提醒，不含公网、中继、端口映射或蜂窝推送。手机可识别 Cherry Studio 与 Codex 两类格式；当前桌面 Mobile.Sync 仅转发已确认的 Cherry 问题和审批。Codex 收卡只经合成测试，不能将接收能力算作原版 Codex 已送达。未知交互不转发。手机收到、打开正确会话、本人回复、源端恢复均无真人样本。所有来源均无“继续”、通用答复或审批按钮。
+
+安装与撤销（仅本人选择后执行）
+1. Android 9+；核对 PawPeek-R48-trial.apk 的 SHA256（见 verification.txt）。包名 dev.pawpeek.r48trial，显示 PawPeek R4.8 试用，与原应用及多电脑版隔离。仅手动安装该 APK，不替换原应用、不迁移日用配对。若系统临时允许从文件管理器安装，请事后收回该权限。此包为一次性试签，不用于发布；不同重建使用不同签名，不能直接覆盖安装。
+2. 电脑与手机接入同一可信 Wi-Fi。仅在愿意接受私网入站 TLS 监听时，在试用电脑端选择手机配对和指定的私网地址；不要分享二维码。手机选“扫码添加电脑”，允许通知和扫码相机，扫描试用电脑端配对码，核对后点“记住并连接”。只支持记住配对 PP2 及有序传输；不支持临时 PP1 或旧版降级。成功后加密保存，前台服务保持连接并在开机后尝试恢复；手机向电脑报告通知权限、勿扰及声振限制和通知核对摘要。厂商后台限制可能要求手动打开应用。电脑重新监听仍须明确选择。
+3. 解锁后查看电脑别名、来源和“任务 #短码 · 等待回答 / 待授权”。短码由电脑给出，仅作比对，不是业务主键。点击卡片只打开接收应用，可能收起该条通知，不会回复或判定处理。请按来源与短码对照桌面小猫的任务列表，再到对应原版客户端核实；短码不是原客户端的搜索字段。不确定时不要执行审批。离线卡片可能过时；失联和快照缺项均不表示已处理。已划掉或重启后丢失的卡不自动补响，可在电脑核实仍待处理后主动再提醒。通知系统限制或应用同时已有 32 条活动通知时可能拒收新卡。
+4. 暂停仅停用相应电脑连接；完全撤销需在试用电脑端停止监听并撤销试用配对，在手机移除对应电脑。只删手机记录不能废止电脑二维码。可卸载独立试用应用，原版配对不受影响。
+
+实现核对
+- 基线 feature/r48，b01d1f34cb553288d85e9045422ed5239e4f5c9c。原版 Link 的有序来源白名单为 ChatGPT / Cherry Studio，不识别 Codex；原有普通事件按应用合并，不适合多任务。保留 SavedPair、证书固定、PP2、N3/S3、ACK 和明确撤销链路。
+- android/src/dev/pawping/Link.java：试用版只收有序 N3 消息、S3 核对及心跳，N3 的 W/R/U 只接受 Codex 或 Cherry Studio 和固定格式“任务 #[A-Za-z0-9_-]{4,16} · (等待回答|待授权)”。D 仅带请求令牌。拒绝未知类别、附加正文及未识别来源。
+- Receiver.java / NoticeDb.java：电脑指纹＋请求令牌标识账本，系统通知由当前电脑槽＋令牌定位；在原有序号、快照水位和旧线程检查上增加来源、短码及类别摘要绑定。重放、主动再提醒和静默更新不可改变原卡归属。重复 W 不再响，明确 R 可再提醒，D 仅撤销目标。S3 只报告缺失、多余与未知，不替代 D。摘要不是原始会话 ID，不持久化通知正文。存储 v4 兼容原 v1–3 表结构；不是同签升级验证。
+- Alerts.java / Main.java：锁屏公共版本隐藏别名、来源和事件，实际显示取决于系统隐私策略；未添加回复入口，API 29+ 禁用系统生成的上下文操作。快捷回复缺少按来源授权的精确写接口、请求版本及可答范围验证、本人确认、写入去重和源端回执，均保持禁用。协议 ACK 不是人已阅读或任务已恢复。
+
+独立重建与回归（Windows，在源码根目录，变量替换为本机工具绝对路径）
+JDK 17、Android SDK Build Tools 35（含 core-lambda-stubs.jar）、平台 35 android.jar、ZXing core.jar、Node.js。必须保留 --r48，使用临时独立试签而非原签名目录。每次重建哈希不同；中间目录不得交付。
+node android/build.js "%JDK17%" "%BUILD_TOOLS%" "%ANDROID_JAR%" "%ZXING_CORE%" --r48
+"%JDK17%\bin\javac.exe" -encoding UTF-8 -d r48/android/out android/src/dev/pawping/Link.java r48/android/FrameTest.java
+"%JDK17%\bin\java.exe" -cp r48/android/out dev.pawping.FrameTest
+node android/tests/receiver/check.js "%JDK17%"
+"%JDK17%\bin\java.exe" -jar "%BUILD_TOOLS%\lib\apksigner.jar" verify --verbose r48/android/out/PawPeek-R48-trial.apk
+"%BUILD_TOOLS%\aapt2.exe" dump badging r48/android/out/PawPeek-R48-trial.apk
+
+本轮实际结果：首次构建脚本 pass 变量作用域错误，已修正并重新构建；签名验证与包名核对通过。原 CRLF 源码默认 git diff --check 把行尾 CR 报作空白，按 git -c core.whitespace=cr-at-eol diff --check -- android 通过。真实 N3 解析方法 9 个合法帧通过、11 个异常帧拒绝。真实 Receiver 配合内存传输、通知和存储替身 68 项通过，涵盖同短码跨来源、同任务问题与审批、定向撤销、失联未知、重复投递、主动再提醒、服务重启、水位回退及卡片缺失。另以 Python 内存 SQLite 核对 v1–3 waits 表增加默认空摘要列后保留旧行、v4 建表和摘要写入；非 Android SQLiteOpenHelper 实机迁移。脱敏输出见 verification.txt。
+未打开网络、安装或接入任何设备；真实配对、同 Wi-Fi、蜂窝网、锁屏、后台、电脑及手机真实重启、TLS 重连、原客户端处理后的端到端撤销均未测。建议逐项记录独立对照、来源、短码、等待类别、发出/收到/撤销时间、是否错撤其他卡，避免记录真实正文或配对数据。
